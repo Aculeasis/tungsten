@@ -32,7 +32,7 @@ if ($manifest.version -cnotmatch '^\d+\.\d+\.\d+(-beta(\.\d+)?)?$' -or
 }
 
 $required = @('TungstenMaintenance.exe','README.txt','Tungsten.exe','TungstenService.exe',
-              'WinDivert.dll','WinDivert64.sys','Test-SOCKS5.yaml','Test-Xray.yaml',
+              'WinDivert.dll','WinDivert64.sys',
               'licenses/Tungsten.txt','licenses/THIRD-PARTY.txt','licenses/Go.txt','licenses/WinDivert.txt')
 $expected = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
 foreach ($file in $manifest.files) {

@@ -213,8 +213,7 @@ function Assert-Package([string] $Root) {
     $total = 0L
     foreach ($entry in $manifest.files) {
         $name = [string]$entry.name
-        if ($name -notin @('Tungsten.exe','TungstenService.exe','WinDivert.dll','WinDivert64.sys','TungstenMaintenance.exe','README.txt') -and
-            $name -cnotin @('Test-SOCKS5.yaml','Test-Xray.yaml')) {
+        if ($name -notin @('Tungsten.exe','TungstenService.exe','WinDivert.dll','WinDivert64.sys','TungstenMaintenance.exe','README.txt')) {
             if ($name -notmatch '^licenses/[A-Za-z0-9_. -]+(?:/[A-Za-z0-9_. -]+)*$') { throw 'Invalid package path.' }
             foreach ($part in $name.Split('/')) {
                 if ($part -in @('.','..') -or $part.EndsWith('.') -or $part.EndsWith(' ') -or

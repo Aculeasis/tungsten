@@ -17,6 +17,6 @@ go.sum text eol=lf
 *.iss text eol=lf
 *.yml text eol=lf
 *.json text eol=lf
-tools/package/*.yaml text eol=lf
+internal/service/testdata/*.yaml text eol=lf
 *.png binary
 *.ico binary

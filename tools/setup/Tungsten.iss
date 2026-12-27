@@ -67,7 +67,6 @@ Source: "{#Package}\WinDivert64.sys"; Flags: dontcopy
 Source: "{#Package}\Tungsten.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Package}\TungstenMaintenance.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Package}\licenses\*.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
-Source: "{#Package}\Test-*.yaml"; DestDir: "{app}"; Flags: ignoreversion
 Source: "setup.marker"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: InstallService
 
 [Icons]

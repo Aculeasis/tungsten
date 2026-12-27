@@ -53,8 +53,10 @@ $root = [IO.Path]::Combine($temp, $leaf)
 Assert-NoReparse $root
 $null = [IO.Directory]::CreateDirectory($root)
 $names = @('Tungsten.exe','TungstenService.exe','WinDivert.dll','WinDivert64.sys',
-    'TungstenMaintenance.exe','README.txt','Test-SOCKS5.yaml','Test-Xray.yaml')
+    'TungstenMaintenance.exe','README.txt','licenses/Tungsten.txt','licenses/WinDivert.txt')
+$samples = @('Test-SOCKS5.yaml','Test-Xray.yaml')
 try {
+    $null = [IO.Directory]::CreateDirectory((Join-Path $root 'licenses'))
     $records = @(foreach ($name in $names) {
         $file = [IO.Path]::Combine($root, $name)
         [IO.File]::WriteAllText($file, $name)
@@ -63,7 +65,7 @@ try {
     $manifest = @{version='0.1.0'; files=$records}
     Write-TestManifest $manifest
     $null = Assert-Package $root
-    foreach ($bad in '../outside','licenses/CON.txt','Other.yaml','Install.ps1') {
+    foreach ($bad in $samples + @('../outside','licenses/CON.txt','Other.yaml','Install.ps1')) {
         $manifest.files = $records + @(@{name=$bad;sha256=$records[0].sha256})
         Write-TestManifest $manifest
         Assert-Rejected { Assert-Package $root } 'Invalid package path.'
@@ -71,7 +73,7 @@ try {
     $manifest.files = @($records | Where-Object { $_.name -ne 'README.txt' })
     Write-TestManifest $manifest
     Assert-Rejected { Assert-Package $root } 'Package is incomplete.'
-    $manifest.files = $records + @(@{name='readme.txt';sha256=$records[6].sha256})
+    $manifest.files = $records + @(@{name='readme.txt';sha256=$records[5].sha256})
     Write-TestManifest $manifest
     Assert-Rejected { Assert-Package $root } 'Invalid package entry.'
     $manifest.files = $records
@@ -85,6 +87,9 @@ try {
     $null = [IO.Directory]::CreateDirectory($out)
     try {
         foreach ($name in $pair) { [IO.File]::WriteAllText((Join-Path $out $name), 'old') }
+        foreach ($name in $samples) {
+            Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../internal/service/testdata/$name") -Destination $out
+        }
         $held = [IO.File]::OpenRead((Join-Path $out $pair[1]))
         try {
             try {
@@ -95,7 +100,15 @@ try {
             }
             if ([IO.File]::ReadAllText((Join-Path $out $pair[0])) -ne 'old') { throw 'Partial bundle replacement.' }
         } finally { $held.Dispose() }
+        $edited = Join-Path $out $samples[0]
+        [IO.File]::WriteAllText($edited, 'edited')
+        Assert-Rejected { Copy-StagedFiles -Stage $root -Directory $out -Names $pair } "Move the modified profile out of the build directory: $($samples[0])"
+        if ([IO.File]::ReadAllText($edited) -ne 'edited') { throw 'Modified profile was replaced.' }
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../internal/service/testdata/$($samples[0])") -Destination $out
         Copy-StagedFiles -Stage $root -Directory $out -Names $pair
+        foreach ($name in $samples) {
+            if (Test-Path -LiteralPath (Join-Path $out $name)) { throw 'Old test profile remained in the build.' }
+        }
         foreach ($name in $pair) {
             if ((Get-FileDigest (Join-Path $out $name)) -ne (Get-FileDigest (Join-Path $root $name))) {
                 throw 'Staged copy mismatch.'
@@ -103,7 +116,7 @@ try {
         }
     } finally {
         Assert-NoReparse $out
-        foreach ($name in $pair) { [IO.File]::Delete((Join-Path $out $name)) }
+        foreach ($name in $pair + $samples) { [IO.File]::Delete((Join-Path $out $name)) }
         [IO.Directory]::Delete($out, $false)
     }
     Write-Output 'Installer syntax and synthetic file validation passed.'
@@ -120,5 +133,6 @@ try {
             [IO.File]::Delete($path)
         }
     }
+    [IO.Directory]::Delete((Join-Path $root 'licenses'), $false)
     [IO.Directory]::Delete($root, $false)
 }

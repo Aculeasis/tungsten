@@ -63,6 +63,22 @@ function Copy-StagedFiles([string] $Stage, [string] $Directory, [string[]] $Name
         }
         [PSCustomObject]@{ Source = $from; Target = $to }
     }
+    # A 0.1.0 build left these profiles in the output directory. Never
+    # delete a profile that someone has edited or replaced with a link.
+    $samples = @{
+        'Test-SOCKS5.yaml' = '39f3275b8fc0c8301a28d29655fffa1a7fc48e49277d43ebf4a699baa6a30604'
+        'Test-Xray.yaml' = '3ca5f44a13704d90b53e1e3331957d691efb693faa80df5c7bc691293e7200e3'
+    }
+    $obsolete = foreach ($name in $samples.Keys) {
+        $path = Join-Path $Directory $name
+        if (-not [IO.File]::Exists($path)) { continue }
+        if (([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -or
+            (Get-FileDigest $path) -ne $samples[$name]) {
+            throw "Move the modified profile out of the build directory: $name"
+        }
+        $path
+    }
+    foreach ($path in $obsolete) { [IO.File]::Delete($path) }
     foreach ($file in $copies) {
         [IO.File]::Copy($file.Source, $file.Target, $true)
     }
@@ -287,9 +303,7 @@ try {
     $signature = [Convert]::ToBase64String($signer.SignHash($digest, [Security.Cryptography.DSASignatureFormat]::Rfc3279DerSequence))
     $signer.Dispose()
     Write-Notices $stage
-    foreach ($name in 'README.txt','Test-SOCKS5.yaml','Test-Xray.yaml') {
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "package/$name") -Destination (Join-Path $stage $name)
-    }
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'package/README.txt') -Destination $stage
     $records = @(foreach ($file in Get-ChildItem -LiteralPath $stage -Recurse -File | Sort-Object FullName) {
         $name = [IO.Path]::GetRelativePath($stage,$file.FullName).Replace('\','/')
         [ordered]@{name=$name; sha256=Get-FileDigest $file.FullName}

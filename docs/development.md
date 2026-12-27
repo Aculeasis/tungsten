@@ -46,7 +46,7 @@ go run -tags uitest ./tools/ui-check
 
 The [native harness](../internal/desktop/check_windows.go) opens two hidden windows with synthetic state, exercises the Go bridge and writes captures to `.research/ui-native`. Check the compact panel, profile card and four AmneziaWG editor tabs. For headless layout checks, install Edge and make `playwright` available to Node, then run `node ./internal/desktop/webtest/browser-check.cjs`.
 
-Check both languages at 100%, 125% and 150%. Verify keyboard focus and that the action buttons stay visible. In the [local editor](#package-build), import both bundled samples. Toggle **Applications** and **Networks** with Enter and Space and compare both columns with the YAML rules. Test tray actions and system dialogs separately.
+Check both languages at 100%, 125% and 150%. Verify keyboard focus and that the action buttons stay visible. In the [local editor](#package-build), import both YAML profiles from [the service test data](../internal/service/testdata/). Toggle **Applications** and **Networks** with Enter and Space and compare both columns with the YAML rules. Test tray actions and system dialogs separately.
 
 ## Package build
 
@@ -66,7 +66,7 @@ With `-Test`, Go tests and vet run against the observer build. The script checks
 
 For releases, `-Zip` creates a versioned Portable ZIP and directory in `dist`. The `-Setup` switch creates both and compiles the installer with the pinned Inno Setup archive from NuGet. The [project version](../internal/model/state.go) or explicit release `-Version` applies to the client, service, maintenance helper, manifest and Setup. Each build generates a fresh key and signs the client's SHA-256 digest. Keep the whole package together, including `package-manifest.json`. Rebuilding the same version requires updating the service in the VM.
 
-Before service installation, try `.\dist\Tungsten\Tungsten.exe --local`. Use a clean test account. The editor uses the same profile store as the service. Edit imported copies of the samples so the package checksums stay valid.
+Before service installation, try `.\dist\Tungsten\Tungsten.exe --local`. Use a clean test account. The editor uses the same profile store as the service. Keep test profiles outside the package directory.
 
 ## Redistributing a build
 

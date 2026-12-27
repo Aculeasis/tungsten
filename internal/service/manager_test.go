@@ -75,11 +75,11 @@ func must(t *testing.T, m *Manager, r model.Request) any {
 	}
 	return v
 }
-func TestBundleProfiles(t *testing.T) {
+func TestImportProfilesWithRoutingRules(t *testing.T) {
 	m := testManager(t, t.TempDir(), true)
 	req := model.Request{Method: "import"}
 	for _, name := range []string{"Test-Xray.yaml", "Test-SOCKS5.yaml"} {
-		data, err := os.ReadFile("../../tools/package/" + name)
+		data, err := os.ReadFile("testdata/" + name)
 		if err != nil {
 			t.Fatal(err)
 		}
