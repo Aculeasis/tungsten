@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/sys/windows"
 	"tungsten/internal/desktop"
+	"tungsten/internal/instance"
 	"tungsten/internal/ipc"
 	"tungsten/internal/maintenance"
 	"tungsten/internal/model"
@@ -38,7 +39,7 @@ func run() error {
 	if e != nil {
 		return e
 	}
-	root := filepath.Join(localData, "Tungsten")
+	root := filepath.Join(localData, instance.Name)
 	if *login {
 		if _, err := ipc.ServiceStatus(); errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
 			return nil

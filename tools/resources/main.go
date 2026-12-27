@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	"tungsten/internal/instance"
 	"tungsten/internal/model"
 	"tungsten/internal/release"
 	"tungsten/internal/tray"
@@ -105,9 +106,11 @@ func generate(outDir, templatePath, version string) error {
 	}
 	numeric := fmt.Sprintf("%d.%d.%d.%d", v[0], v[1], v[2], v[3])
 	header := fmt.Sprintf("#define TUNGSTEN_VERSION_NUM %d,%d,%d,%d\n#define TUNGSTEN_VERSION_TEXT \"%s\"\n", v[0], v[1], v[2], v[3], version)
+	header += fmt.Sprintf("#define TUNGSTEN_PRODUCT %q\n#define TUNGSTEN_SERVICE_NAME %q\n#define TUNGSTEN_HELPER_NAME %q\n",
+		instance.Name, instance.ServiceDir, instance.Name+" Maintenance")
 	files := map[string][]byte{"tungsten.ico": ico, "version.h": []byte(header)}
-	for _, target := range []struct{ file, name string }{{"client.manifest", "Tungsten.Client"}, {"service.manifest", "Tungsten.Service"}, {"maintenance.manifest", "Tungsten.Maintenance"}} {
-		manifest := strings.ReplaceAll(string(template), "{{NAME}}", target.name)
+	for _, target := range []struct{ file, name string }{{"client.manifest", "Client"}, {"service.manifest", "Service"}, {"maintenance.manifest", "Maintenance"}} {
+		manifest := strings.ReplaceAll(string(template), "{{NAME}}", instance.ID+"."+target.name)
 		manifest = strings.ReplaceAll(manifest, "{{VERSION}}", numeric)
 		files[target.file] = []byte(manifest)
 	}

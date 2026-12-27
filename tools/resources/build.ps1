@@ -1,16 +1,20 @@
 #requires -Version 7.0
 param(
-    # Override only for isolated resource-build checks.
+    # Dev resources require a fresh output directory outside the main packages.
     [string] $OutputRoot,
     [string] $Version,
     [string] $IconPath,
-    [switch] $TrafficCheck
+    [switch] $TrafficCheck,
+    [switch] $Dev
 )
 
 $ErrorActionPreference = 'Stop'
 $root = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 if (-not $OutputRoot) { $OutputRoot = $root }
 $OutputRoot = [System.IO.Path]::GetFullPath($OutputRoot)
+if ($Dev -and ($TrafficCheck -or (Test-Path -LiteralPath $OutputRoot))) {
+    throw 'Dev resources require a new, separate -OutputRoot and cannot be used with -TrafficCheck.'
+}
 
 function Find-ResourceTool([string] $Name, [string[]] $Patterns) {
     $command = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue |
@@ -40,7 +44,9 @@ if ([System.IO.Path]::GetDirectoryName($temp) -ne $tempRoot) { throw 'Недоп
 try {
     Push-Location $root
     try {
-        $options = @()
+        # A standalone invocation must also ignore any Dev tag in GOFLAGS.
+        $options = @('-tags=')
+        if ($Dev) { $options[0] = '-tags=tungstendev' }
         if ($Version) { $options += "-ldflags=-X tungsten/internal/model.Version=$Version" }
         & $go run @options ./tools/resources -out $temp -manifest (Join-Path $PSScriptRoot 'app.manifest')
         if ($LASTEXITCODE -ne 0) { throw 'Генератор ресурсов завершился с ошибкой.' }

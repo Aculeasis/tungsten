@@ -76,6 +76,37 @@ func TestSaveMetadataOnly(t *testing.T) {
 	}
 }
 
+func TestSaveProfileOrderOnlyPermutesExistingRecords(t *testing.T) {
+	dir, d := metadataFixture(t, 2)
+	before, err := readManifest(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Profiles[0], d.Profiles[1] = d.Profiles[1], d.Profiles[0]
+	d.Profiles[0].Source = "ignored"
+	if err := SaveProfileOrder(dir, d); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(*Data){
+		func(d *Data) { d.Profiles[0].Name = "Renamed" },
+		func(d *Data) { d.Profiles[0].ID = NewID() },
+		func(d *Data) { d.Profiles[0] = d.Profiles[1] },
+		func(d *Data) { d.Profiles = d.Profiles[:1] },
+	} {
+		invalid := d
+		invalid.Profiles = append([]model.Profile(nil), d.Profiles...)
+		change(&invalid)
+		if err := SaveProfileOrder(dir, invalid); err == nil {
+			t.Fatal("invalid permutation accepted")
+		}
+	}
+	after, err := readManifest(dir)
+	before.Profiles[0], before.Profiles[1] = before.Profiles[1], before.Profiles[0]
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatal("reorder changed stored records", err)
+	}
+}
+
 func TestSaveMetadataRejectsChangesAndInvalidReferences(t *testing.T) {
 	dir, original := metadataFixture(t, 2)
 	index, err := os.ReadFile(filepath.Join(dir, indexName))

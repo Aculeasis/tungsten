@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
+	"tungsten/internal/instance"
 	"tungsten/internal/ipc"
 	"tungsten/internal/maintenance"
 	"tungsten/internal/model"
@@ -61,15 +62,15 @@ func setLaunch(on bool) error {
 	}
 	defer key.Close()
 	expected := `"` + exe + `" --login`
-	current, kind, e := key.GetStringValue("Tungsten")
+	current, kind, e := key.GetStringValue(instance.Name)
 	change, e := launchChange(on, expected, current, kind, e)
 	if !change {
 		return e
 	}
 	if on {
-		return key.SetStringValue("Tungsten", expected)
+		return key.SetStringValue(instance.Name, expected)
 	}
-	e = key.DeleteValue("Tungsten")
+	e = key.DeleteValue(instance.Name)
 	if errors.Is(e, registry.ErrNotExist) {
 		return nil
 	}

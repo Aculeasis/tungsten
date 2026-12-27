@@ -1,5 +1,7 @@
 package tray
 
+import "tungsten/internal/instance"
+
 // The element tile uses an original angular W and the atomic number 74.
 // Samples are rendered into premultiplied BGRA for Windows icons.
 var wShape = [][2]float64{{2, 5}, {6, 5}, {8.2, 16}, {11, 7}, {14, 7}, {16.8, 16}, {19, 5}, {23, 5}, {18.9, 20}, {14.9, 20}, {12.5, 11}, {10, 20}, {6, 20}}
@@ -51,6 +53,9 @@ func iconColor(x, y float64) (r, g, b byte, ok bool) {
 		}
 	}
 	if accent {
+		if instance.Dev {
+			return 255, 171, 67, true
+		}
 		return 86, 197, 255, true
 	}
 	return 34, 39, 39, true

@@ -56,9 +56,11 @@ Install Go 1.27.5, the Windows SDK with `rc.exe` and Visual C++ Build Tools with
 pwsh -NoProfile -File .\tools\build.ps1 -Test
 ```
 
-Local builds update `dist\Tungsten\` in place. Run `dist\Tungsten\Tungsten.exe` directly. Close the client before rebuilding. Keep the current project version for local tests.
+Local builds update **Tungsten Dev** in `dist\Tungsten\` in place. Run `dist\Tungsten\Tungsten.exe` directly. Close only the Dev client before rebuilding. Keep the current project version for local tests.
 
-The script restores the caller's build environment and removes its temporary package and observer directories. The shared dependency cache remains available. A `-TrafficCheck` build retains its verified probe in the separate directory printed by the script. Keep the normal client in `dist\Tungsten\`.
+The script selects the `tungstendev` build tag for the local client, helper and service. They use separate windows, IPC, a sign-in entry and data under `%ProgramData%\Tungsten Dev` and `%LocalAppData%\Tungsten Dev`. The Dev client starts with an empty store and automatic update checks disabled. Its portable service, `TungstenDevService`, runs from `%ProgramFiles%\Tungsten Dev Service`. Installation starts it immediately. After a reboot, use **Preferences → Service → Start**. The `-Zip`, `-Setup` and `-TrafficCheck` builds keep the release identity.
+
+The script compiles Dev executables with their own Windows resources in a temporary directory. An interrupted Dev build leaves the resources under `cmd` untouched. The script restores the caller's build environment and removes its temporary package and observer directories. The shared dependency cache remains available. A `-TrafficCheck` build retains its verified probe in the separate directory printed by the script. Keep the Dev client in `dist\Tungsten\`.
 
 [The build script](../tools/build.ps1) verifies dependencies, embeds Windows resources and runs [the observer tool](../tools/observer/main.go) on a verified copy of AmneziaWG. A plain `go build` uses the initial route estimate and omits the hooks for receive counters and live MTU changes. The packaged engine tests verify the advertised TCP MSS and transfer data between in-memory peers over a simulated path with a smaller MTU.
 
@@ -96,7 +98,8 @@ After a dependency change, check the notices and source links against the actual
 
 Use a fresh snapshot for each check.
 
-- **Installer lifecycle.** In a clean guest, run `.\tools\Test-Installed.ps1 -ConfirmIsolatedVM -PackageDir 'C:\TestPackage'` from the repository in elevated 64-bit PowerShell. Point `-PackageDir` at the extracted bundle. Within 180 seconds, run the printed probe in an unelevated shell under the same account. The script installs, upgrades, checks the installed client digest, verifies that the service rejects PowerShell even under the owner account, and uninstalls. It never connects a profile.
+- **Side-by-side debugging.** Install a release and the local Dev service. Launch both clients and check that a second launch of each activates its own window. Upgrade, restart and remove Dev while verifying the release service PID, profiles and sign-in entry stay unchanged. Both services use the same Windows network stack. Use disjoint rules and listen ports. The release sees packets first, including DNS. Dev skips the release service's own upstream connections.
+- **Installer lifecycle.** In a clean guest, run `.\tools\Test-Installed.ps1 -ConfirmIsolatedVM -PackageDir 'C:\TestPackage'` from the repository in elevated 64-bit PowerShell. Point `-PackageDir` at the extracted release Portable ZIP. The script rejects Dev and mixed packages before installation. Within 180 seconds, run the printed probe in an unelevated shell under the same account. The script installs, upgrades, checks the installed client digest, verifies that the service rejects PowerShell even under the owner account, and uninstalls. It never connects a profile.
 - **Live TCP, UDP and updates.** Follow the [traffic-check instructions](../tools/traffic-check/README.md) on a fresh installation with multiple connections enabled and external IP lookup hidden. Use the same probe package on a fresh snapshot for each mode below.
 - **Policy changes.** In single-connection mode verify switching and canceling a switch. Enable **Allow multiple connections** before exercising the [routing example](decisions.md#which-profile-wins) against local test peers. Check both IP families, DNS, a failed transport, a manual disconnect and recovery. Record what happens when capture itself stops separately.
 

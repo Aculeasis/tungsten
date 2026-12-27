@@ -12,7 +12,28 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"tungsten/internal/instance"
 )
+
+func TestSideBySideCapture(t *testing.T) {
+	var priority int16
+	if instance.Dev {
+		priority = -1
+	}
+	if divertPriority() != priority {
+		t.Fatal("wrong WinDivert priority")
+	}
+	policy := capturePolicy(filepath.Join(`D:\Program Files`, instance.ServiceDir, "WinDivert.dll"),
+		func(Flow) Route { return Route{Block: true} })
+	for _, app := range []string{"", `D:\Other\TungstenService.exe`, `D:\Program Files\Tungsten Service\other.exe`} {
+		if !policy(Flow{App: app}).Block {
+			t.Fatal("unexpected capture exemption")
+		}
+	}
+	if policy(Flow{App: `d:\program files\tungsten service\tungstenservice.exe`}).Block == instance.Dev {
+		t.Fatal("release service exemption must apply only in the dev build")
+	}
+}
 
 func TestDriverValidation(t *testing.T) {
 	dir := t.TempDir()

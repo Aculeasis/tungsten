@@ -90,6 +90,8 @@ func (m *Manager) Call(req model.Request, elevated bool) (any, error) {
 		return true, m.stop(req.ID, false)
 	case "stopAll":
 		return true, m.stopAll(false)
+	case "moveProfile":
+		return true, m.moveProfile(req.ID, req.BeforeID)
 	case "select":
 		if m.find(req.ID) == nil {
 			return nil, errNotFound

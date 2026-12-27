@@ -6,6 +6,7 @@ type Request struct {
 	Method       string       `json:"method"`
 	Revision     string       `json:"revision,omitempty"`
 	ID           string       `json:"id,omitempty"`
+	BeforeID     string       `json:"beforeId,omitempty"`
 	Name         string       `json:"name,omitempty"`
 	Profile      Profile      `json:"profile,omitzero"`
 	Mode         string       `json:"mode,omitempty"`

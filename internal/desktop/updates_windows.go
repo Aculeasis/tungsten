@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"tungsten/internal/instance"
 	"tungsten/internal/ipc"
 	"tungsten/internal/model"
 	"tungsten/internal/release"
@@ -30,6 +31,9 @@ type updateOptions struct {
 }
 
 func defaultUpdateOptions() updateOptions {
+	if instance.Dev {
+		return updateOptions{Channel: "stable", Interval: "never", Notify: true}
+	}
 	return updateOptions{Channel: "stable", Interval: "daily", Notify: true}
 }
 

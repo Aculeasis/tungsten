@@ -74,6 +74,12 @@ func TestDNSFollowsAppWhileWindowsUsesSavedOrder(t *testing.T) {
 	must(t, m, model.Request{Method: "start", ID: first.ID})
 	must(t, m, model.Request{Method: "select", ID: second.ID})
 	check(first.ID, "1.1.1.1:53")
+	a, b := m.sessions[first.ID], m.sessions[second.ID]
+	must(t, m, model.Request{Method: "moveProfile", ID: second.ID, BeforeID: first.ID})
+	check(second.ID, "192.0.2.54:53")
+	if m.sessions[first.ID] != a || m.sessions[second.ID] != b || m.state(false).Selected != second.ID {
+		t.Fatal("reordering changed a live session or selection")
+	}
 	query.App = "app2.exe"
 	check(second.ID, "192.0.2.54:53")
 	query.App = "app1.exe"

@@ -15,6 +15,9 @@ param(
 Set-StrictMode -Version Latest
 $package = $Zip -or $Setup
 if ($TrafficCheck -and $package) { throw 'The VM probe cannot be distributed.' }
+# Only dist\Tungsten is a side-by-side build. The VM probe upgrades a
+# regular Portable installation and must use the release service name.
+$dev = -not ($package -or $TrafficCheck)
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $buildEnvironment = @{
@@ -261,13 +264,27 @@ try {
     $work = Join-Path $build ('package-' + [Guid]::NewGuid().ToString('N'))
     $stage = [IO.Directory]::CreateDirectory((Join-Path $work 'portable')).FullName
     $null = [IO.Directory]::CreateDirectory((Join-Path $stage 'licenses'))
-    Invoke-GoTool list -mod=readonly -deps ./cmd/... | Out-Null
+    $flags = @('-mod=readonly')
+    if ($dev) { $flags += '-tags=tungstendev' }
+    Invoke-GoTool list @flags -deps ./cmd/... | Out-Null
     Invoke-GoTool mod verify
     # Keep the reference icon outside the Portable manifest and ZIP.
     $setupIcon = Join-Path $work 'tungsten.ico'
-    & (Join-Path $PSScriptRoot 'resources/build.ps1') -Version $Version -IconPath $setupIcon -TrafficCheck:$TrafficCheck
+    # Go links every matching .syso in a main package, regardless of build
+    # tags. Keep Dev resources and main sources together outside ./cmd.
+    # The leading underscore also hides the copies from concurrent ./... runs.
+    $resourceRoot = if ($dev) { Join-Path $work '_dev' } else { $root }
+    & (Join-Path $PSScriptRoot 'resources/build.ps1') -Version $Version -IconPath $setupIcon -TrafficCheck:$TrafficCheck -Dev:$dev -OutputRoot $resourceRoot
+    $commands = './cmd'
+    if ($dev) {
+        $commands = './' + [IO.Path]::GetRelativePath($root, $resourceRoot).Replace('\','/') + '/cmd'
+        foreach ($cmd in 'tungsten','tungsten-service','tungsten-maintenance') {
+            Get-ChildItem -LiteralPath (Join-Path $root "cmd/$cmd") -File -Filter '*.go' |
+                Copy-Item -Destination (Join-Path $resourceRoot "cmd/$cmd")
+        }
+    }
     $observer = Invoke-GoTool run -mod=readonly ./tools/observer
-    $flags = @('-mod=readonly', "-modfile=$observer")
+    $flags += "-modfile=$observer"
     Copy-DriverFiles (Get-DriverArchive) $stage
     $env:TUNGSTEN_TEST_DLL = Join-Path $stage 'WinDivert.dll'
     if ($Test) {
@@ -278,7 +295,7 @@ try {
     }
     $flags += @('-trimpath','-buildvcs=false')
     $ld = "-ldflags=-s -w -H=windowsgui -buildid= -X tungsten/internal/model.Version=$Version"
-    Invoke-GoTool build @flags $ld -o (Join-Path $stage 'TungstenService.exe') ./cmd/tungsten-service
+    Invoke-GoTool build @flags $ld -o (Join-Path $stage 'TungstenService.exe') "$commands/tungsten-service"
     # The client already pins the helper, so the helper cannot embed the final
     # client hash. Give it a one-build public key to verify that hash instead.
     $signer = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
@@ -287,7 +304,7 @@ try {
     foreach ($entry in @{Service='TungstenService.exe';Dll='WinDivert.dll';Driver='WinDivert64.sys'}.GetEnumerator()) {
         $helper += " -X tungsten/internal/maintenance.$($entry.Key)Digest=$(Get-FileDigest (Join-Path $stage $entry.Value))"
     }
-    Invoke-GoTool build @flags $helper -o (Join-Path $stage 'TungstenMaintenance.exe') ./cmd/tungsten-maintenance
+    Invoke-GoTool build @flags $helper -o (Join-Path $stage 'TungstenMaintenance.exe') "$commands/tungsten-maintenance"
     $ld += " -X tungsten/internal/maintenance.HelperDigest=$(Get-FileDigest (Join-Path $stage 'TungstenMaintenance.exe'))"
     if ($Repository) {
         $ld += " -X tungsten/internal/release.Repository=$Repository -X tungsten/internal/release.PublicKey=$UpdatePublicKey"
@@ -297,7 +314,7 @@ try {
         $console = $ld.Replace(' -H=windowsgui','')
         Invoke-GoTool build @flags $console -o (Join-Path $stage 'Tungsten.exe') ./tools/traffic-check
     } else {
-        Invoke-GoTool build @flags $ld -o (Join-Path $stage 'Tungsten.exe') ./cmd/tungsten
+        Invoke-GoTool build @flags $ld -o (Join-Path $stage 'Tungsten.exe') "$commands/tungsten"
     }
     $digest = [Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes((Join-Path $stage 'Tungsten.exe')))
     $signature = [Convert]::ToBase64String($signer.SignHash($digest, [Security.Cryptography.DSASignatureFormat]::Rfc3279DerSequence))
@@ -315,6 +332,12 @@ try {
         Invoke-GoTool test @flags $helper -count=1 -run '^TestPackagedClientSignature$' ./internal/maintenance
     } finally { Remove-Item Env:TUNGSTEN_TEST_PACKAGE }
     & (Join-Path $PSScriptRoot 'Test-Bundle.ps1') -Directory $stage | Out-Null
+    $expectedProduct = if ($dev) { 'Tungsten Dev' } else { 'Tungsten' }
+    foreach ($name in 'Tungsten.exe','TungstenService.exe','TungstenMaintenance.exe') {
+        if ([Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $stage $name)).ProductName -cne $expectedProduct) {
+            throw "Unexpected product name in $name"
+        }
+    }
     if ($TrafficCheck) {
         Write-Output "Isolated VM probe package: $stage"
         $work = $null # This separate package is the output of the probe build.

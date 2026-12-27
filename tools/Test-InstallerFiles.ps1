@@ -47,6 +47,13 @@ function Write-TestManifest($Manifest) {
         ($Manifest | ConvertTo-Json -Depth 5))
 }
 
+# The fixtures below are plain text. Supply only the PE field read by
+# Assert-Package, keeping its real file, hash and product checks intact.
+function Get-PackageProductName([string] $Path) {
+    if ([IO.Path]::GetFileName($Path) -in $devPrograms) { return 'Tungsten Dev' }
+    return 'Tungsten'
+}
+
 $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $leaf = 'Tungsten-InstallerFiles-' + [Guid]::NewGuid().ToString('N')
 $root = [IO.Path]::Combine($temp, $leaf)
@@ -64,7 +71,16 @@ try {
     })
     $manifest = @{version='0.1.0'; files=$records}
     Write-TestManifest $manifest
+    $devPrograms = @()
     $null = Assert-Package $root
+    $programs = @('Tungsten.exe','TungstenService.exe','TungstenMaintenance.exe')
+    foreach ($program in $programs) {
+        $devPrograms = @($program)
+        Assert-Rejected { Assert-Package $root } "Expected the release Portable package. Unexpected product in $program."
+    }
+    $devPrograms = $programs
+    Assert-Rejected { Assert-Package $root } 'Expected the release Portable package. Unexpected product in Tungsten.exe.'
+    $devPrograms = @()
     foreach ($bad in $samples + @('../outside','licenses/CON.txt','Other.yaml','Install.ps1')) {
         $manifest.files = $records + @(@{name=$bad;sha256=$records[0].sha256})
         Write-TestManifest $manifest

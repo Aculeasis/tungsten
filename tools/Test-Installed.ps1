@@ -202,6 +202,9 @@ function Assert-PrivateAcl([string] $Path, [switch] $DataOnly, [switch] $Offline
         }
     }
 }
+function Get-PackageProductName([string] $Path) {
+    return [Diagnostics.FileVersionInfo]::GetVersionInfo($Path).ProductName
+}
 function Assert-Package([string] $Root) {
     $manifestPath = [IO.Path]::Combine($Root, 'package-manifest.json')
     Assert-NoReparse $manifestPath
@@ -233,6 +236,13 @@ function Assert-Package([string] $Root) {
     }
     foreach ($required in @('Tungsten.exe','TungstenService.exe','WinDivert.dll','WinDivert64.sys','TungstenMaintenance.exe','README.txt')) {
         if (-not $hashes.ContainsKey($required)) { throw 'Package is incomplete.' }
+    }
+    # This lifecycle test only inspects the release service. Reject a Dev
+    # or mixed bundle before its helper can install a different service.
+    foreach ($name in 'Tungsten.exe','TungstenService.exe','TungstenMaintenance.exe') {
+        if ((Get-PackageProductName ([IO.Path]::Combine($Root, $name))) -cne 'Tungsten') {
+            throw "Expected the release Portable package. Unexpected product in $name."
+        }
     }
     return $hashes
 }

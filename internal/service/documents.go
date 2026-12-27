@@ -92,6 +92,38 @@ func (m *Manager) clone() storage.Data {
 	d.Approvals = maps.Clone(d.Approvals)
 	return d
 }
+
+// Anchor the insertion to a profile identity, even if an import or deletion
+// changed the list since the last snapshot. An empty anchor means the end.
+func (m *Manager) moveProfile(id, beforeID string) error {
+	d := m.data
+	from, to := indexOf(d, id), len(d.Profiles)
+	if beforeID != "" {
+		to = indexOf(d, beforeID)
+	}
+	if from < 0 || to < 0 {
+		return errNotFound
+	}
+	if to > from {
+		to--
+	}
+	if from == to {
+		return nil
+	}
+	p := d.Profiles[from]
+	rest := slices.Delete(slices.Clone(d.Profiles), from, from+1)
+	d.Profiles = slices.Insert(rest, to, p)
+	if err := m.persist(d, storage.SaveProfileOrder); err != nil {
+		return err
+	}
+	// Shared DNS follows the order of the live profiles.
+	if m.sessions[id] != nil && len(m.sessions) > 1 {
+		m.publishRoutes()
+	}
+	m.publish()
+	return nil
+}
+
 func (m *Manager) change(id, name, kind string) (any, error) {
 	d := m.clone()
 	i := indexOf(d, id)

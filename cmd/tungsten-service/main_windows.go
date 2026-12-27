@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
+	"tungsten/internal/instance"
 	"tungsten/internal/ipc"
 	"tungsten/internal/maintenance"
 	"tungsten/internal/service"
@@ -50,7 +51,7 @@ func (h handler) ownsStore() bool {
 
 func installed(dir string, root *windows.KNOWNFOLDERID) bool {
 	base, e := windows.KnownFolderPath(root, 0)
-	name := "Tungsten"
+	name := instance.Name
 	if root == windows.FOLDERID_ProgramFiles {
 		name = maintenance.ServiceDir
 	}

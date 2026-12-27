@@ -8,6 +8,7 @@ import (
 	"regexp"
 
 	"golang.org/x/sys/windows"
+	"tungsten/internal/instance"
 	"tungsten/internal/storage"
 )
 
@@ -27,7 +28,7 @@ func DataDir() (string, error) {
 	if e != nil {
 		return "", e
 	}
-	return filepath.Join(d, "Tungsten"), nil
+	return filepath.Join(d, instance.Name), nil
 }
 
 // ServiceStore rejects a user-writable store even if startup follows an
@@ -74,7 +75,7 @@ func verifyOwner(dir, sid string) error {
 // OpenOffline is for the unprivileged editor only. Keep the directory
 // pinned while using it. The installer cannot swap out a live workspace.
 func OpenOffline() (string, *os.File, error) {
-	name, _ := windows.UTF16PtrFromString(`Global\TungstenInstaller`)
+	name, _ := windows.UTF16PtrFromString(instance.InstallerMutex)
 	mutex, e := windows.OpenMutex(windows.SYNCHRONIZE, false, name)
 	if mutex != 0 {
 		windows.CloseHandle(mutex)

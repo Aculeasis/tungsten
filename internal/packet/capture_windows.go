@@ -8,9 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"tungsten/internal/instance"
 )
 
 const (
@@ -93,6 +97,21 @@ type Capture struct {
 	done            chan struct{}
 }
 
+// Both services are installed under the same Program Files root. Never
+// route the release's own upstream connections back into the dev tunnel.
+func capturePolicy(dllPath string, decide Decide) Decide {
+	if !instance.Dev {
+		return decide
+	}
+	release := filepath.Join(filepath.Dir(filepath.Dir(dllPath)), instance.ReleaseName+" Service", instance.ServiceExe)
+	return func(f Flow) Route {
+		if strings.EqualFold(f.App, release) {
+			return Route{}
+		}
+		return decide(f)
+	}
+}
+
 // Start opens the installed WinDivert library from a trusted absolute path.
 // Both components are verified before the DLL is loaded.
 func Start(ctx context.Context, dllPath string, decide Decide) (*Capture, error) {
@@ -108,7 +127,7 @@ func Start(ctx context.Context, dllPath string, decide Decide) (*Capture, error)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	owners := newOwners()
-	c := &Capture{ctx: ctx, cancel: cancel, driver: driver, wire: driver, identify: owners.identify, decide: decide,
+	c := &Capture{ctx: ctx, cancel: cancel, driver: driver, wire: driver, identify: owners.identify, decide: capturePolicy(dllPath, decide),
 		udpOwner: new(ownerBuffer).ownerTable,
 		flows:    make(map[flowKey]*flowState), fragments: make(map[fragmentKey]fragmentState),
 		outputFragments: make(map[fragmentKey]fragmentState), done: make(chan struct{})}

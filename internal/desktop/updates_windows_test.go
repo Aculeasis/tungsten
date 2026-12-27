@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"tungsten/internal/instance"
 	"tungsten/internal/model"
 	"tungsten/internal/release"
 )
@@ -211,7 +212,7 @@ func TestUpdateCacheReadLimit(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if s := readUpdateState(path); s.Channel != "stable" || s.Interval != "daily" || !s.Notify {
+	if s := readUpdateState(path); s.updateOptions != defaultUpdateOptions() {
 		t.Fatal("oversized update metadata was used")
 	}
 }
@@ -239,7 +240,11 @@ func TestDesktopUpdates(t *testing.T) {
 	close(a.done)
 	u := newUpdateManager(a)
 	defer u.close()
-	if s := u.view(); s.Channel != "stable" || s.Interval != "daily" || !s.Notify {
+	interval := "daily"
+	if instance.Dev {
+		interval = "never"
+	}
+	if s := u.view(); s.Channel != "stable" || s.Interval != interval || !s.Notify {
 		t.Fatal(s)
 	}
 	if e := u.options(updateOptions{Channel: "invalid", Interval: "daily", Notify: true}); e == nil {

@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"debug/buildinfo"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -17,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"tungsten/internal/instance"
 )
 
 func TestVerifyClient(t *testing.T) {
@@ -65,6 +68,21 @@ func TestPackagedClientSignature(t *testing.T) {
 	}
 	if _, err := verifyClient(dir, dir, ClientKey); err != nil {
 		t.Fatal(err)
+	}
+	for _, file := range []string{"Tungsten.exe", Helper, "TungstenService.exe"} {
+		info, err := buildinfo.ReadFile(filepath.Join(dir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var dev bool
+		for _, setting := range info.Settings {
+			if setting.Key == "-tags" {
+				dev = setting.Value == "tungstendev"
+			}
+		}
+		if dev != instance.Dev {
+			t.Fatalf("%s built for the wrong service", file)
+		}
 	}
 }
 

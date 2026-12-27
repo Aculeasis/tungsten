@@ -9,13 +9,14 @@ import (
 	"strings"
 
 	"golang.org/x/sys/windows"
+	"tungsten/internal/instance"
 	"tungsten/internal/ipc"
 	"tungsten/internal/model"
 	"tungsten/internal/release"
 )
 
 const (
-	ServiceDir = "Tungsten Service"
+	ServiceDir = instance.ServiceDir
 	Helper     = "TungstenMaintenance.exe"
 	stateFile  = "install-state.json"
 	Portable   = "portable"
@@ -31,7 +32,7 @@ var (
 
 func payload() map[string]string {
 	return map[string]string{
-		"TungstenService.exe": ServiceDigest, "WinDivert.dll": DllDigest, "WinDivert64.sys": DriverDigest,
+		instance.ServiceExe: ServiceDigest, "WinDivert.dll": DllDigest, "WinDivert64.sys": DriverDigest,
 	}
 }
 
@@ -106,6 +107,9 @@ func loadState(path string) (state, error) {
 }
 
 func installedClient(dir string) bool {
+	if instance.Dev {
+		return false
+	}
 	b, e := readSmall(filepath.Join(dir, "setup.marker"))
 	return e == nil && strings.TrimSpace(string(b)) == "Tungsten Setup"
 }

@@ -12,6 +12,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"tungsten/internal/instance"
 )
 
 // WinDivert 2.2 WINDIVERT_ADDRESS, including the reserved union.
@@ -122,9 +123,18 @@ func (d *divertDriver) injectBatch(data []byte, addresses []divertAddress) error
 	return nil
 }
 
+// Equal-priority WinDivert handles can split one flow unpredictably.
+// The installed release gets first choice, including for DNS.
+func divertPriority() int16 {
+	if instance.Dev {
+		return -1
+	}
+	return 0
+}
+
 func (d *divertDriver) openHandle(filter string, layer, flags uintptr) (windows.Handle, error) {
 	p, _ := syscall.BytePtrFromString(filter)
-	h, _, err := d.open.Call(uintptr(unsafe.Pointer(p)), layer, 0, flags)
+	h, _, err := d.open.Call(uintptr(unsafe.Pointer(p)), layer, uintptr(uint16(divertPriority())), flags)
 	runtime.KeepAlive(p)
 	if h == ^uintptr(0) || h == 0 {
 		return 0, err

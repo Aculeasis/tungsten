@@ -8,6 +8,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"tungsten/internal/instance"
 	"tungsten/internal/model"
 )
 
@@ -158,7 +159,7 @@ func (t *Tray) run() {
 				if message != "" {
 					n.Flags |= nifInfo
 					putWide(n.Info[:], message)
-					putWide(n.InfoTitle[:], "Tungsten")
+					putWide(n.InfoTitle[:], instance.Name)
 					n.InfoFlags = 1 // NIIF_INFO
 				}
 				t.nativeMu.Lock()
@@ -178,7 +179,7 @@ func (t *Tray) Notify(message string) {
 	n := t.data(t.snapshot())
 	n.Flags = nifInfo
 	n.InfoFlags = 1
-	putWide(n.InfoTitle[:], "Tungsten")
+	putWide(n.InfoTitle[:], instance.Name)
 	putWide(n.Info[:], message)
 	t.nativeMu.Lock()
 	defer t.nativeMu.Unlock()

@@ -208,7 +208,7 @@ func (w *window) perform(p params, raw json.RawMessage) (json.RawMessage, error)
 			a.post(func() { a.refreshVisible(w) })
 		}
 		return result, err
-	case "save", "duplicate", "rename", "delete", "clearLogs", "start", "stop", "stopAll", "revoke":
+	case "save", "duplicate", "rename", "delete", "moveProfile", "clearLogs", "start", "stop", "stopAll", "revoke":
 		defer a.changed()
 		return a.cfg.Call(p.Request)
 	default:

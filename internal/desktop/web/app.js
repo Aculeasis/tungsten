@@ -104,6 +104,7 @@
       language:"Язык", auto:"Автоматически", theme:"Тема", dark:"Тёмная", light:"Светлая", system:"Системная", encryption:"Шифровать профили через DPAPI",
       encryptionInfo:"DPAPI привязывает шифрование к компьютеру. Любой пользователь этого компьютера с копией файла сможет его расшифровать. Экспорт содержит открытые данные.", logLevel:"Уровень журнала", logLimit:"Максимум записей",
       createProfile:"Создать профиль", exportProfile:"Экспортировать", exportProfiles:"Экспортировать все",
+      moveProfileUp:"Переместить профиль вверх", moveProfileDown:"Переместить профиль вниз",
       allProfiles:"Все профили", deletedProfile:"Удалённый профиль", globalFailure:"Действие по умолчанию", clearAll:"Очистить весь журнал",
       noLogs:"Записей пока нет", version:"Версия", aboutText:"Управление сетевыми подключениями для Windows 11.",
       scriptInfo:"Служба выполняет команды от имени SYSTEM после одобрения администратором на этом компьютере.", approve:"Разрешить скрипты",
@@ -185,6 +186,7 @@
       language:"Language", auto:"Automatic", theme:"Theme", dark:"Dark", light:"Light", system:"System", encryption:"Encrypt profiles with DPAPI",
       encryptionInfo:"DPAPI binds encryption to this computer. Anyone on this computer with a copy of the file can decrypt it. Exports contain plaintext data.", logLevel:"Log level", logLimit:"Maximum entries",
       createProfile:"Create profile", exportProfile:"Export", exportProfiles:"Export all",
+      moveProfileUp:"Move profile up", moveProfileDown:"Move profile down",
       allProfiles:"All profiles", deletedProfile:"Deleted profile", globalFailure:"Default action", clearAll:"Clear all logs",
       noLogs:"No entries yet", version:"Version", aboutText:"Network connection management for Windows 11.",
       scriptInfo:"The service runs commands as SYSTEM after an administrator approves them on this computer.", approve:"Approve scripts",
@@ -237,6 +239,8 @@
     }
   };
   for (const lang of ["ru","en"]) Object.assign(strings[lang],maintenanceText[lang]);
+  const appName = document.title || "Tungsten";
+  if (appName !== "Tungsten") document.documentElement.dataset.dev = "";
   let state = null, language = "ru", theme = "dark", currentWindow = window.wtWindow || "main";
   let updateAvailable="";
   let serviceUpgrade=false;
@@ -301,7 +305,7 @@
     {label:"cancel",value:false}, {label:"yes",value:true,primary:!danger,danger}
   ])) === true;
   function frame() {
-    const title = currentWindow === "main" ? "Tungsten" : "Tungsten · " + t("settings");
+    const title = currentWindow === "main" ? appName : appName + " · " + t("settings");
     const bar = node("header", {class:"titlebar", on:{
       pointerdown: event => { if (event.button === 0 && !event.target.closest("button")) call("window", {action:"move"}).catch(report); },
       dblclick: event => { if (currentWindow === "settings" && !event.target.closest("button")) call("window",{action:"maximize"}).catch(report); }
@@ -798,19 +802,127 @@
           await selectFromList(result.id);
         }),"tool-icon",!p),
         iconButton("export","exportProfile",run(() => openedId && exportProfiles(openedId)),"tool-icon",!p),
-        iconButton("exportAll","exportProfiles",run(() => exportProfiles()),"tool-icon")),
+        iconButton("exportAll","exportProfiles",run(() => exportProfiles()),"tool-icon"),
+        node("span",{class:"tool-divider"}),
+        iconButton("up","moveProfileUp",run(() => stepProfile(-1)),"tool-icon move-up"),
+        iconButton("receive","moveProfileDown",run(() => stepProfile(1)),"tool-icon move-down")),
       node("div",{class:"list",id:"profile-list"}));
+  }
+  function updateMoveButtons() {
+    const up=$(".move-up"), down=$(".move-down");
+    const i=importPage || (editor && !editor.id) ? undefined : positions.get(openedId);
+    const focused=document.activeElement;
+    up.disabled=i===undefined || i===0;
+    down.disabled=i===undefined || i===profiles().length-1;
+    if (focused===up && up.disabled && !down.disabled) down.focus();
+    if (focused===down && down.disabled && !up.disabled) up.focus();
+  }
+  // Slots are the gaps before each row, plus the gap before Import.
+  let movingProfile="", pendingStep=Promise.resolve();
+  function stepProfile(direction) {
+    // Resolve each step after the previous write, including rapid clicks.
+    const id=openedId;
+    const step=()=>{
+      const i=positions.get(id);
+      if (i!==undefined) return moveProfile(id,direction<0 ? i-1 : i+2);
+    };
+    pendingStep=pendingStep.then(step,step);
+    return pendingStep;
+  }
+  async function moveProfile(id,slot) {
+    const from=positions.get(id);
+    if (movingProfile || from===undefined || slot<0 || slot>profiles().length || slot===from || slot===from+1) return;
+    movingProfile=id;
+    try {await trackFile(invoke("moveProfile",{id,beforeId:profiles()[slot]?.id || ""}));}
+    finally {movingProfile="";}
+  }
+  function startProfileDrag(e,id) {
+    if (e.button!==0 || e.pointerType!=="mouse" || movingProfile || profiles().length<2) return;
+    const row=e.currentTarget, list=row.parentElement, from=positions.get(id);
+    const events=new AbortController(), options={signal:events.signal};
+    let ghost, rows, marker, frame, x=e.clientX, y=e.clientY;
+    function cancel() {
+      events.abort();
+      cancelAnimationFrame(frame);
+      marker?.classList.remove("drop-before");
+      ghost?.remove();
+      row.classList.remove("drag-source");
+      list.classList.remove("reordering");
+    }
+    function targetSlot(bounds) {
+      if (x<bounds.left || x>=bounds.left+list.clientWidth || y<bounds.top || y>=bounds.bottom) return -1;
+      // The final row is Import. It marks the end but never moves.
+      let low=0, high=rows.length-1;
+      while (low<high) {
+        const mid=(low+high)>>1, rect=rows[mid].getBoundingClientRect();
+        if (y<rect.top+rect.height/2) high=mid;
+        else low=mid+1;
+      }
+      return low;
+    }
+    function indicate() {
+      if (!row.isConnected) {cancel(); return;}
+      const rect=list.getBoundingClientRect();
+      const slot=targetSlot(rect);
+      const next=slot===from || slot===from+1 ? null : rows[slot];
+      if (marker!==next) {
+        marker?.classList.remove("drop-before");
+        marker=next;
+        marker?.classList.add("drop-before");
+      }
+      // Leave both neighbours of the insertion line readable.
+      const {width,height}=ghost.getBoundingClientRect();
+      ghost.style.left=Math.min(Math.max(rect.right+8,x+12),innerWidth-width-5)+"px";
+      ghost.style.top=Math.max(5,Math.min(y-height/2,innerHeight-height-5))+"px";
+      cancelAnimationFrame(frame);
+      if (slot<0) return;
+      const delta=Math.max(0,y-rect.bottom+24)-Math.max(0,rect.top+24-y);
+      if (delta) frame=requestAnimationFrame(() => {list.scrollTop+=delta/3;});
+    }
+    function move(event) {
+      if (event.pointerId!==e.pointerId) return;
+      if (!(event.buttons&1) || !row.isConnected) {cancel(); return;}
+      x=event.clientX; y=event.clientY;
+      if (!ghost) {
+        if (Math.hypot(x-e.clientX,y-e.clientY)<5) return;
+        // Capture on the list after the threshold so release cannot click
+        // or double-click either profile. Ordinary clicks stay on the row.
+        list.setPointerCapture(e.pointerId);
+        rows=list.querySelectorAll(".profile-row");
+        const p=summary(id);
+        ghost=node("div",{class:"profile-ghost","aria-hidden":"true"},dot(p),profileLabel(p));
+        list.append(ghost);
+        list.classList.add("reordering");
+        row.classList.add("drag-source");
+        list.addEventListener("scroll",indicate,options);
+      }
+      indicate();
+    }
+    window.addEventListener("pointermove",move,options);
+    window.addEventListener("pointerup",event=>{
+      if (event.pointerId!==e.pointerId) return;
+      x=event.clientX; y=event.clientY;
+      const slot=ghost && row.isConnected ? targetSlot(list.getBoundingClientRect()) : -1;
+      cancel();
+      if (slot>=0) moveProfile(id,slot).catch(report);
+    },options);
+    window.addEventListener("pointercancel",cancel,options);
+    window.addEventListener("lostpointercapture",cancel,options);
+    window.addEventListener("blur",cancel,options);
+    window.addEventListener("keydown",event=>{if (event.key==="Escape") cancel();},options);
   }
   function updateSidebar() {
     const list = $("#profile-list");
     if (!list) return;
+    updateMoveButtons();
     const sig = JSON.stringify([profiles().map(p => [p.id,p.name,p.kind]),importPage,language]);
     if (list.dataset.signature === sig) {updateDots(); return;}
     list.dataset.signature = sig;
+    list.classList.toggle("can-reorder",profiles().length>1);
     replace(list,node("div",{class:"list-heading"},icon("brand",20),t("profiles")),
       profiles().map(p => node("button",{type:"button",class:"profile-row" + (!importPage && p.id === openedId ? " selected" : ""),
         "aria-current":!importPage && p.id === openedId ? "true" : null,
-        on:{click:run(() => openProfile(p.id)),dblclick:run(async () => {
+        on:{pointerdown:e=>startProfileDrag(e,p.id),click:run(() => openProfile(p.id)),dblclick:run(async () => {
           if (editor || openedId!==p.id || !state.online || !$("#overlay").hidden) return;
           if (state.settings.multiConnect) {
             await pendingSelection;
@@ -821,7 +933,9 @@
         })}},dot(p),profileLabel(p))),
       node("button",{type:"button",class:"profile-row import-row" + (importPage ? " selected" : ""),
         on:{click:openImport}},icon("plus",17),t("import")));
-    list.querySelector(".selected")?.scrollIntoView?.({block:"nearest"});
+    const moved=positions.get(movingProfile);
+    const reveal=moved===undefined ? list.querySelector(".selected") : list.querySelectorAll(".profile-row")[moved];
+    reveal?.scrollIntoView?.({block:"nearest"});
   }
   // Compare each choice with the result of the previous one. If the panel
   // goes A → B → A while B is pending, the final A is a real selection.
@@ -856,6 +970,7 @@
     openedId = id; forgetCard();
     const list=$("#profile-list"), content=$("#profile-content"), p=summary(id);
     if (!list || !content || !p) {drawSettings(true); return;}
+    updateMoveButtons();
     // Keep the row alive so Windows can deliver the second click.
     for (const row of list.querySelectorAll(".profile-row")) {
       const current=row.querySelector(".dot")?.getAttribute("data-profile-id")===id;
@@ -2065,7 +2180,7 @@
         node("div",{class:"logs log-output",id:"log-output"}));
       updateLogs();
     } else if (page === "about") {
-      content.append(node("div",{class:"about-brand"},icon("brand",52),node("h1",{text:"Tungsten"})),
+      content.append(node("div",{class:"about-brand"},icon("brand",52),node("h1",{text:appName})),
         node("p",{text:t("aboutText")}),node("p",{class:"muted",id:"client-version",text:t("version")+" "+(state.version || "—")}));
       maintenance.mount(content,page);
     }

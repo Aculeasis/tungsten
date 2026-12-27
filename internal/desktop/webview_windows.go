@@ -14,6 +14,7 @@ import (
 	"unsafe"
 
 	"github.com/wailsapp/go-webview2/pkg/edge"
+	"tungsten/internal/instance"
 	"tungsten/internal/model"
 )
 
@@ -49,6 +50,7 @@ func document(kind, token string) string {
 	js = strings.ReplaceAll(js, "\r\n", "\n")
 	h := sha256.Sum256([]byte(js))
 	page := strings.Replace(htmlPage, "script-src 'unsafe-inline'", "script-src 'sha256-"+base64.StdEncoding.EncodeToString(h[:])+"'", 1)
+	page = strings.Replace(page, "<!--PRODUCT-->", instance.Name, 1)
 	page = strings.Replace(page, "<!--CSS-->", stylesheet, 1)
 	return strings.Replace(page, "<!--JS-->", js, 1)
 }

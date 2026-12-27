@@ -11,6 +11,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"tungsten/internal/instance"
 )
 
 var (
@@ -96,7 +97,7 @@ func writeWin[T any](addr uintptr, value T) {
 	runtime.KeepAlive(&value)
 }
 func nativeDialog(hwnd uintptr, text string, flags uint32) int32 {
-	result, _ := windows.MessageBox(windows.HWND(hwnd), wide(text), wide("Tungsten"), flags)
+	result, _ := windows.MessageBox(windows.HWND(hwnd), wide(text), wide(instance.Name), flags)
 	return result
 }
 func Alert(text string) { nativeDialog(0, text, 0x10) }

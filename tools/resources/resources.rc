@@ -3,17 +3,17 @@
 1 ICON "tungsten.ico"
 #ifdef TUNGSTEN_SERVICE
 1 24 "service.manifest"
-#define DESCRIPTION "Tungsten Service"
+#define DESCRIPTION TUNGSTEN_SERVICE_NAME
 #define ORIGINAL_NAME "TungstenService.exe"
 #define INTERNAL_NAME "TungstenService"
 #elif defined(TUNGSTEN_MAINTENANCE)
 1 24 "maintenance.manifest"
-#define DESCRIPTION "Tungsten Maintenance"
+#define DESCRIPTION TUNGSTEN_HELPER_NAME
 #define ORIGINAL_NAME "TungstenMaintenance.exe"
 #define INTERNAL_NAME "TungstenMaintenance"
 #else
 1 24 "client.manifest"
-#define DESCRIPTION "Tungsten"
+#define DESCRIPTION TUNGSTEN_PRODUCT
 #define ORIGINAL_NAME "Tungsten.exe"
 #define INTERNAL_NAME "Tungsten"
 #endif
@@ -35,7 +35,7 @@ BEGIN
       VALUE "FileVersion", TUNGSTEN_VERSION_TEXT
       VALUE "InternalName", INTERNAL_NAME
       VALUE "OriginalFilename", ORIGINAL_NAME
-      VALUE "ProductName", "Tungsten"
+      VALUE "ProductName", TUNGSTEN_PRODUCT
       VALUE "ProductVersion", TUNGSTEN_VERSION_TEXT
     END
   END

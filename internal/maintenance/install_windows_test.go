@@ -11,12 +11,31 @@ import (
 	"testing/synctest"
 	"time"
 
+	"golang.org/x/sys/windows/svc/mgr"
+	"tungsten/internal/instance"
 	"tungsten/internal/model"
 	"tungsten/internal/profile"
 	"tungsten/internal/storage"
 )
 
 const owner = "S-1-5-21-111-222-333-1001"
+
+func TestBuildInstallationMode(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "setup.marker"), []byte("Tungsten Setup"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if installedClient(dir) == instance.Dev {
+		t.Fatal("only the release can be managed by Setup")
+	}
+	want := uint32(mgr.StartAutomatic)
+	if instance.Dev {
+		want = mgr.StartManual
+	}
+	if serviceStartType() != want {
+		t.Fatal("unexpected service startup mode")
+	}
+}
 
 func TestSignInFollowsPortable(t *testing.T) {
 	const old = `C:\Old folder\Tungsten.exe`

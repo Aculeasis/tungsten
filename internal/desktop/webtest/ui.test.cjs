@@ -1293,6 +1293,60 @@ test("log names, profile filter and copy use profile identities and include warn
   assert.equal(output.textContent.split("\n").length,5);
 });
 
+test("profile arrows move the open row without switching connections or losing edits",async ()=>{
+  const h=harness("settings","awg",{language:"en",multiConnect:false});
+  const up=()=>h.byLabel("Move profile up"), down=()=>h.byLabel("Move profile down");
+  await h.settle();
+  assert.ok(up().disabled && down().disabled);
+  h.state.profiles[0].active=true;
+  h.state.profiles.push({id:"two",name:"Second",kind:"wg",state:"off"});
+  const original=h.window.wt;
+  const moves=[];
+  h.window.wt=async(method,params)=>{
+    if (method==="read") return {...h.profile,...h.state.profiles.find(p=>p.id===params.id)};
+    if (method==="moveProfile") {
+      moves.push([params.id,params.beforeId]);
+      h.state.profiles.reverse();
+      return true;
+    }
+    return original(method,params);
+  };
+  h.window.wtEvent("state"); await h.settle();
+  h.doc.querySelectorAll(".profile-row")[1].click(); await h.settle();
+  assert.ok(!up().disabled && down().disabled);
+  h.byText("Edit text").click(); await h.settle();
+  const input=h.doc.querySelector(".editor");
+  input.value+="# draft"; input.dispatch("input");
+  up().click(); await h.settle();
+  assert.ok(up().disabled && !down().disabled);
+  assert.equal(h.doc.querySelector(".profile-name").textContent,"Second");
+  down().click(); await h.settle();
+  assert.deepEqual(moves,[["two","one"],["two",""]]);
+  assert.equal(h.doc.querySelector(".profile-name").textContent,"Example");
+  assert.ok(input.isConnected && input.value.endsWith("# draft"));
+  assert.equal(h.doc.querySelector("#editor-save").disabled,false);
+  assert.equal(h.calls.some(([m])=>["save","select","start","stop"].includes(m)),false);
+});
+
+test("rapid arrow clicks use the order returned after each write",async ()=>{
+  const h=harness("settings","awg",{language:"en"});
+  h.state.profiles.push({id:"two",name:"Second",kind:"wg",state:"off"},{id:"three",name:"Third",kind:"wg",state:"off"});
+  await h.settle(); h.window.wtEvent("state"); await h.settle();
+  const original=h.window.wt, anchors=[];
+  h.window.wt=async(method,params)=>{
+    if (method!=="moveProfile") return original(method,params);
+    anchors.push(params.beforeId);
+    const profiles=h.state.profiles;
+    const [item]=profiles.splice(profiles.findIndex(p=>p.id===params.id),1);
+    profiles.splice(params.beforeId ? profiles.findIndex(p=>p.id===params.beforeId) : profiles.length,0,item);
+    return true;
+  };
+  const down=h.byLabel("Move profile down");
+  down.click(); down.click(); down.click(); await h.settle();
+  assert.deepEqual(anchors,["three",""]);
+  assert.equal(down.disabled,true);
+});
+
 test("profile list follows multi-connect selection and double click toggles only that row",async ()=>{
   const h=harness("settings","awg",{language:"en",multiConnect:true});
   h.state.profiles.push({id:"two",name:"Second",kind:"wg",state:"off"});

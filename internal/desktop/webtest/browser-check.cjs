@@ -7,7 +7,9 @@ const root=path.resolve(__dirname,"../../..");
 const out=path.join(root,".research","ui-check");
 fs.mkdirSync(out,{recursive:true});
 const web=path.join(root,"internal","desktop","web");
+const product=process.argv.includes("--dev")?"Tungsten Dev":"Tungsten";
 const html=fs.readFileSync(path.join(web,"index.html"),"utf8")
+  .replace("<!--PRODUCT-->",product)
   .replace("<!--CSS-->",() => fs.readFileSync(path.join(web,"style.css"),"utf8"))
   .replace("<!--JS-->",() => ["help.js","tooltips.js","maintenance.js","app.js"].map(file =>
     fs.readFileSync(path.join(web,file),"utf8")).join("\n"));
@@ -60,6 +62,10 @@ const installMock=mode => {
     if(method==="settings") data.settings=structuredClone(params.settings);
     if(method==="revoke") profiles.find(p=>p.id===params.id).approved=false;
     if(method==="select") data.selected=params.id;
+    if(method==="moveProfile") {
+      const [moved]=profiles.splice(profiles.findIndex(p=>p.id===params.id),1);
+      profiles.splice(params.beforeId ? profiles.findIndex(p=>p.id===params.beforeId) : profiles.length,0,moved);
+    }
     if(method==="start" || method==="stop") profiles.find(p=>p.id===params.id).state=method==="start"?"ready":"off";
     return true;
   };
@@ -75,6 +81,72 @@ async function resumeAfterExit(page) {
   assert.ok(await page.evaluate(()=>document.documentElement.inert));
   await page.evaluate(()=>window.wtEvent("cancelExit"));
   assert.ok(!await page.evaluate(()=>document.documentElement.inert));
+}
+
+async function checkProfileOrder(page,language,scale) {
+  const rows=page.locator("#profile-list .profile-row");
+  const up=page.locator(".move-up"), down=page.locator(".move-down");
+  const order=()=>rows.locator(".dot").evaluateAll(items=>items.map(el=>el.dataset.profileId));
+  const actions=()=>page.evaluate(()=>window.__calls.filter(([m])=>["moveProfile","select","start","stop"].includes(m)));
+  const drag=async (from,to)=>{
+    const a=await rows.nth(from).boundingBox(), b=await rows.nth(to).boundingBox();
+    await page.mouse.move(a.x+56,a.y+a.height/2);
+    await page.mouse.down();
+    await page.mouse.move(b.x+58,b.y+3,{steps:5});
+    assert.ok(await rows.nth(to).evaluate(el=>el.classList.contains("drop-before")));
+    const preview=await page.locator(".profile-ghost").boundingBox();
+    assert.ok(preview && preview.x>=a.x+a.width);
+  };
+  await page.evaluate(()=>{window.__calls.length=0;});
+  assert.ok(await up.isDisabled() && await down.isEnabled());
+  assert.ok(await page.locator(".sidebar .toolbar").evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await down.press("Enter");
+  assert.deepEqual(await order(),["two","one","three"]);
+  assert.ok(await up.isEnabled() && await down.isEnabled());
+  await down.click();
+  assert.deepEqual(await order(),["two","three","one"]);
+  assert.ok(await down.isDisabled());
+  await drag(2,0);
+  await page.screenshot({path:path.join(out,`move-up-${language}-${scale}.png`)});
+  await page.mouse.up();
+  assert.deepEqual(await order(),["one","two","three"]);
+  await drag(1,3);
+  await page.screenshot({path:path.join(out,`move-down-${language}-${scale}.png`)});
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  assert.equal(await page.locator(".profile-ghost,.drop-before,.drag-source").count(),0);
+  await drag(1,3);
+  await page.mouse.move(350,300);
+  assert.equal(await page.locator(".drop-before").count(),0);
+  await page.mouse.up();
+  assert.equal((await actions()).length,3);
+  await drag(1,3);
+  await page.mouse.up();
+  assert.deepEqual(await order(),["one","three","two"]);
+  await drag(2,1);
+  await page.mouse.up();
+  assert.deepEqual(await order(),["one","two","three"]);
+  assert.deepEqual(await actions(),[
+    ["moveProfile",{id:"one",beforeId:"three"}],["moveProfile",{id:"one",beforeId:""}],
+    ["moveProfile",{id:"one",beforeId:"two"}],["moveProfile",{id:"two",beforeId:""}],
+    ["moveProfile",{id:"two",beforeId:"three"}]
+  ]);
+  assert.equal(await page.locator(".profile-row.selected .dot").getAttribute("data-profile-id"),"one");
+}
+
+async function checkProfileAutoScroll(page) {
+  const list=page.locator("#profile-list"), box=await list.boundingBox();
+  const source=await list.locator(".selected").boundingBox();
+  const scroll=await list.evaluate(el=>el.scrollTop);
+  await page.mouse.move(source.x+40,source.y+source.height/2);
+  await page.mouse.down();
+  await page.mouse.move(box.x+40,box.y+6,{steps:5});
+  await page.waitForFunction(top=>document.querySelector("#profile-list").scrollTop<top-50,scroll,{timeout:3000});
+  await page.mouse.move(box.x+40,box.y+60);
+  const anchor=await list.locator(".drop-before .dot").getAttribute("data-profile-id");
+  await page.mouse.up();
+  assert.ok(await list.locator("[data-profile-id=extra59]").evaluate((el,id)=>
+    el.parentElement.nextElementSibling.querySelector(".dot").dataset.profileId===id,anchor));
 }
 
 async function checkUpdateUI(page,language,scale) {
@@ -164,6 +236,9 @@ async function checkUpdateUI(page,language,scale) {
         await page.evaluate(installMock,mode);
         await page.setContent(html);
         await page.locator(mode==="main"?".power":".card-title").waitFor();
+        assert.equal((await page.locator(".window-title").textContent()).split(" · ")[0],product);
+        assert.equal(await page.locator(".brandmark").evaluate(el=>getComputedStyle(el).color),
+          product==="Tungsten Dev"?"rgb(255, 171, 67)":"rgb(86, 197, 255)");
         await page.screenshot({path:path.join(out,`${mode}-${scale}.png`)});
         const checkNarrowLayout=async () => {
           const sizes=mode==="main" ? [[390,530],[390,430]] : [[700,570],[634,530],[463,430],[410,480]];
@@ -227,14 +302,16 @@ async function checkUpdateUI(page,language,scale) {
             assert.doesNotMatch(await page.locator("#log-output").textContent(),/timeout/);
             await filter.selectOption("");
             await page.evaluate(()=>window.wtEvent("open",{section:"profiles"}));
-            const labels=language==="ru" ? ["Создать профиль","Импортировать","Дублировать","Экспортировать","Экспортировать все"]
-              : ["Create profile","Import","Duplicate","Export","Export all"];
+            const labels=language==="ru" ? ["Создать профиль","Импортировать","Дублировать","Экспортировать","Экспортировать все","Переместить профиль вверх","Переместить профиль вниз"]
+              : ["Create profile","Import","Duplicate","Export","Export all","Move profile up","Move profile down"];
             for (const [i,label] of labels.entries()) {
               await page.locator(".sidebar .tool-icon").nth(i).hover();
               await tooltip.waitFor({timeout:2000});
               assert.equal(await tooltip.textContent(),label);
             }
+            await checkProfileOrder(page,language,scale);
             await page.evaluate(()=>window.wtEvent("open",{section:"profiles",import:true}));
+            assert.ok(await page.locator(".move-up").isDisabled() && await page.locator(".move-down").isDisabled());
             const addSocks=page.getByRole("button",{name:language==="ru"?"Создать SOCKS5":"Create SOCKS5"});
             await addSocks.waitFor();
             const beforeDrop=await page.locator(".drop-zone").evaluate(el=>{
@@ -649,6 +726,7 @@ async function checkUpdateUI(page,language,scale) {
             const r=el.getBoundingClientRect(),list=el.parentElement.getBoundingClientRect();
             return r.top>=list.top && r.bottom<=list.bottom+1;
           }));
+          await checkProfileAutoScroll(page);
         } else {
           assert.equal(await page.locator("#external-ip").textContent(),"203.0.113.42 (NL, Amsterdam)");
           assert.ok(await page.locator(".country-flag").evaluate(el=>el.naturalWidth>0));

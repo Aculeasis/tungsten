@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
+	"tungsten/internal/instance"
 	"tungsten/internal/ipc"
 	"tungsten/internal/model"
 	"tungsten/internal/release"
@@ -57,9 +58,9 @@ func removeLogin(s state) {
 		return
 	}
 	defer key.Close()
-	value, _, e := key.GetStringValue("Tungsten")
+	value, _, e := key.GetStringValue(instance.Name)
 	if e == nil && ownsLogin(s, value) {
-		_ = key.DeleteValue("Tungsten")
+		_ = key.DeleteValue(instance.Name)
 	}
 }
 
@@ -211,13 +212,17 @@ func policy(old state, exists bool, action, owner, client, version string) error
 // Run only accepts fixed actions. Setup alone may set the managed flag.
 // The owner comes from the original user, not the credentials used for UAC.
 func Run(action, owner, client string) (result error) {
+	// Local builds support only the portable client's service lifecycle.
+	if instance.Dev && (action == "prepare" || action == "setup" || action == "uninstall" || action == "purge") {
+		return ErrManaged
+	}
 	if !windows.GetCurrentProcessToken().IsElevated() || runtime.GOARCH != "amd64" || windows.RtlGetVersion().BuildNumber < 22000 {
 		return ErrUnsafe
 	}
 	// Windows mutex ownership follows an OS thread, not a goroutine.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	name, _ := windows.UTF16PtrFromString(`Global\TungstenInstaller`)
+	name, _ := windows.UTF16PtrFromString(instance.InstallerMutex)
 	h, e := windows.CreateMutex(nil, true, name)
 	if h != 0 {
 		defer windows.CloseHandle(h)

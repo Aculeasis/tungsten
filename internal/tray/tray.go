@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"tungsten/internal/instance"
 	"tungsten/internal/model"
 )
 
@@ -85,15 +86,15 @@ func activeCount(s snapshot) int {
 func tooltip(s snapshot) string {
 	if !s.online {
 		if s.language == "ru" {
-			return "Tungsten · Нет связи со службой"
+			return instance.Name + " · Нет связи со службой"
 		}
-		return "Tungsten · Service unavailable"
+		return instance.Name + " · Service unavailable"
 	}
 	label := "Active connections"
 	if s.language == "ru" {
 		label = "Активные подключения"
 	}
-	tip := fmt.Sprintf("Tungsten · %s: %d", label, activeCount(s))
+	tip := fmt.Sprintf("%s · %s: %d", instance.Name, label, activeCount(s))
 	if s.multi {
 		tip += fmt.Sprintf(" / %d", model.MaxActive)
 	}

@@ -192,6 +192,9 @@ func (c *checker) inspect(w *window) {
        const edited=await window.wt("save",{mode:"form",profile:fresh});
        const after=await window.wt("read",{id:saved.id});
        ok=ok&&!!saved.id&&fresh.id===edited.id&&after.source.includes("192.0.2.9:51820")&&after.source.includes("#@wt:");
+       const copy=await window.wt("duplicate",{id:saved.id});
+       ok=ok&&await window.wt("moveProfile",{id:copy.id,beforeId:saved.id});
+       await window.wt("delete",{id:copy.id});
        await window.wt("delete",{id:saved.id});
      }
    }
@@ -333,7 +336,7 @@ PersistentKeepalive = 25
 				return fixture, nil
 			}
 			return mgr.Call(r, false)
-		case "save", "delete":
+		case "save", "delete", "duplicate", "moveProfile":
 			return mgr.Call(r, false)
 		}
 		return nil, errCommand

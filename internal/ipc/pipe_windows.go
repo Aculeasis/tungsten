@@ -17,11 +17,12 @@ import (
 
 	"github.com/Microsoft/go-winio"
 	"golang.org/x/sys/windows"
+	"tungsten/internal/instance"
 	"tungsten/internal/model"
 )
 
-const ServiceName = "TungstenService"
-const base = `\\.\pipe\Tungsten.v2`
+const ServiceName = instance.ServiceName
+const base = instance.Pipe
 const maxFrame = 24 << 20
 
 // GR|GW without FILE_CREATE_PIPE_INSTANCE (same value as FILE_APPEND_DATA).

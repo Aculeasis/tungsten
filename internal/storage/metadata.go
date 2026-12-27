@@ -39,6 +39,16 @@ func validateMetadata(d Data, ids map[string]bool) error {
 // committed index. Profile contents and derived fields are ignored. Pending
 // recovery requires Load before another write.
 func SaveMetadata(dir string, d Data) error {
+	return saveMetadata(dir, d, false)
+}
+
+// SaveProfileOrder permits a permutation of the existing records, keeping
+// each file bound to its original ID and name without opening the payload.
+func SaveProfileOrder(dir string, d Data) error {
+	return saveMetadata(dir, d, true)
+}
+
+func saveMetadata(dir string, d Data, reorder bool) error {
 	if len(d.Profiles) > model.MaxProfilesPerImport {
 		return errors.New("too many profiles")
 	}
@@ -78,6 +88,15 @@ func SaveMetadata(dir string, d Data) error {
 	}
 	if m.Settings.Encryption != d.Settings.Encryption || len(m.Profiles) != len(d.Profiles) {
 		return errors.New("profile list or encryption mode changed")
+	}
+	if reorder {
+		byID := make(map[string]record, len(m.Profiles))
+		for _, r := range m.Profiles {
+			byID[r.ID] = r
+		}
+		for i, p := range d.Profiles {
+			m.Profiles[i] = byID[p.ID]
+		}
 	}
 	for i, r := range m.Profiles {
 		if r.ID != d.Profiles[i].ID || r.Name != d.Profiles[i].Name {

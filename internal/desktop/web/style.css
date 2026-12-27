@@ -62,6 +62,8 @@ svg { display: block; flex-shrink: 0 }
   border-bottom: 1px solid var(--line); padding-left: 6px; touch-action: none;
 }
 .brandmark { width: 23px; height: 23px; margin-right: 7px; color: var(--accent) }
+:root[data-dev] :is(.brandmark, .element-mark, .about-brand) { --accent: #ffab43 }
+:root[data-dev][data-theme="light"] :is(.brandmark, .element-mark, .about-brand) { --accent: #a65300 }
 .window-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; flex: 1; font-size: 13px }
 .title-button { width: 40px; height: 31px; display: grid; place-items: center; }
 .title-button:hover { background: var(--line) }
@@ -154,8 +156,23 @@ svg { display: block; flex-shrink: 0 }
 .list-heading { display: flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 550; padding: 4px 7px; white-space: nowrap; overflow: hidden; }
 .profile-row { width: 100%; padding: 4px 10px 4px 24px; min-height: 25px; display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere }
 .profile-row.selected { background: var(--selected) }
-.profile-row:hover { background: var(--panel) }
-.profile-row.selected:hover { background: var(--selected) }
+.list:not(.reordering) .profile-row:not(.selected):hover { background: var(--panel) }
+.profile-row:focus-visible { outline-offset: -2px }
+.can-reorder:not(.reordering) .profile-row:not(.import-row) { cursor: grab }
+.reordering, .reordering .profile-row { cursor: grabbing }
+.drag-source { opacity: .4 }
+.drop-before { position: relative; }
+.drop-before::before, .drop-before::after {
+  content: ""; position: absolute; z-index: 1; background: var(--accent); pointer-events: none;
+}
+.drop-before::before { left: 7px; right: 6px; top: -1px; height: 2px; border-radius: 1px; }
+.drop-before::after { left: 5px; top: -3px; width: 6px; height: 6px; border-radius: 50%; }
+.profile-ghost {
+  position: fixed; z-index: 10; pointer-events: none; display: flex; align-items: center; gap: 6px;
+  width: max-content; max-width: min(230px, 85vw); padding: 5px 9px; font-size: 13px;
+  background: var(--card); border: 1px solid var(--accent); border-radius: 5px; box-shadow: var(--shadow);
+}
+.profile-ghost .profile-name { flex: auto; }
 .profile-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; flex: 1; text-align: left; }
 .profile-kind {
   flex: none; padding: 0 4px; border: 1px solid color-mix(in srgb, currentColor 40%, transparent);
@@ -268,6 +285,14 @@ svg { display: block; flex-shrink: 0 }
 #help .action-tip[role="tooltip"] { padding: 3px 7px; font-size: 12px; }
 .tool-icon { width: 25px; height: 28px; display: grid !important; place-items: center; }
 .tool-icon svg { width: 17px; height: 17px; }
+.sidebar .tool-icon { min-width: 0; padding-inline: 0; outline-offset: -2px; }
+.tool-divider { flex: none; width: 1px; height: 16px; margin-left: auto; background: var(--line-strong); }
+.move-up, .move-down { width: 23px; }
+.move-up svg, .move-down svg { width: 16px; height: 16px; }
+@media (max-width: 780px) {
+  .sidebar .toolbar { padding-inline: 2px; gap: 0; }
+  .sidebar .tool-icon svg { width: 16px; height: 16px; }
+}
 .tool-action { display: inline-flex; align-items: center; gap: 5px; padding: 4px 7px; border-radius: 3px; white-space: nowrap; }
 .card-title { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
 .status-chip, .button-row { display: flex; align-items: center; gap: 7px; }

@@ -15,6 +15,7 @@ import (
 	"time"
 	"unsafe"
 
+	"tungsten/internal/instance"
 	"tungsten/internal/ipc"
 	"tungsten/internal/model"
 	"tungsten/internal/routing"
@@ -87,6 +88,9 @@ func TestConflictSnapshotFollowsLanguage(t *testing.T) {
 func TestEmbeddedDocumentPolicy(t *testing.T) {
 	for _, kind := range []string{"main", "settings"} {
 		html := document(kind, "aabbccdd")
+		if !strings.Contains(html, "<title>"+instance.Name+"</title>") {
+			t.Fatal("wrong client title")
+		}
 		_, tail, ok := strings.Cut(html, "<script>")
 		src, _, end := strings.Cut(tail, "</script>")
 		if !ok || !end || strings.Count(html, "<script>") != 1 || strings.Contains(html, "script-src 'unsafe-inline'") ||

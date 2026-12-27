@@ -68,6 +68,9 @@ foreach ($name in 'Tungsten.exe','TungstenService.exe','TungstenMaintenance.exe'
     if ($binary.ProductVersion -cne $manifest.version) {
         throw "PE version mismatch: $name"
     }
+    if ($zipFile -and $binary.ProductName -cne 'Tungsten') {
+        throw "Expected the release Portable package. Unexpected product in $name."
+    }
 }
 
 if (-not $zipFile) {

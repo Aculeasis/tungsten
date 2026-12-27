@@ -11,6 +11,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"tungsten/internal/instance"
 	"tungsten/internal/ipc"
 	"tungsten/internal/model"
 	"tungsten/internal/tray"
@@ -59,13 +60,13 @@ var activeApp *Application
 // writes finish. Opening a second offline editor could otherwise clean up
 // profile files the first editor is still committing.
 func Run(open func() (Config, error)) error {
-	return runClient("Tungsten.Client", open)
+	return runClient(instance.ClientClass, open)
 }
 
 func runClient(class string, open func() (Config, error)) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	const title = "Tungsten"
+	const title = instance.Name
 	handle, e := windows.CreateMutex(nil, false, wide("Local\\"+class))
 	if handle != 0 {
 		defer windows.CloseHandle(handle)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,58 @@ import (
 	"tungsten/internal/model"
 	"tungsten/internal/packet"
 )
+
+func TestMoveProfilePersistsWithoutChangingSelectionOrDocuments(t *testing.T) {
+	dir := t.TempDir()
+	m := testManager(t, dir, true)
+	a := must(t, m, profileReq(1)).(model.Profile)
+	b := must(t, m, profileReq(2)).(model.Profile)
+	c := must(t, m, profileReq(3)).(model.Profile)
+	check := func(m *Manager, ids ...string) {
+		t.Helper()
+		st := m.state(false)
+		var got []string
+		for _, p := range st.Profiles {
+			got = append(got, p.ID)
+		}
+		if !slices.Equal(got, ids) || st.Selected != a.ID {
+			t.Fatal("wrong order or changed selection")
+		}
+	}
+	rev := m.state(false).Revision
+	must(t, m, model.Request{Method: "moveProfile", ID: a.ID, BeforeID: c.ID})
+	check(m, b.ID, a.ID, c.ID)
+	if _, ok := m.snapshot(rev, false, 0).(model.State); !ok {
+		t.Fatal("reorder needs a full snapshot")
+	}
+	must(t, m, model.Request{Method: "moveProfile", ID: c.ID, BeforeID: b.ID})
+	must(t, m, model.Request{Method: "moveProfile", ID: b.ID})
+	check(m, c.ID, a.ID, b.ID)
+	rev = m.state(false).Revision
+	for _, before := range []string{a.ID, b.ID} {
+		must(t, m, model.Request{Method: "moveProfile", ID: a.ID, BeforeID: before})
+	}
+	for _, req := range []model.Request{
+		{Method: "moveProfile", ID: "missing", BeforeID: a.ID},
+		{Method: "moveProfile", ID: a.ID, BeforeID: "missing"},
+	} {
+		if _, err := m.Call(req, false); !errors.Is(err, errNotFound) {
+			t.Fatal("missing move target", err)
+		}
+	}
+	if m.state(false).Revision != rev {
+		t.Fatal("no-op or invalid move changed the snapshot")
+	}
+	m.Close()
+	reopened := testManager(t, dir, true)
+	check(reopened, c.ID, a.ID, b.ID)
+	for _, p := range []model.Profile{a, b, c} {
+		got := must(t, reopened, model.Request{Method: "read", ID: p.ID}).(model.Profile)
+		if got.Revision != p.Revision || got.Source != p.Source {
+			t.Fatal("moving a profile invalidated an open draft")
+		}
+	}
+}
 
 func TestCancelOneOpeningProfile(t *testing.T) {
 	m := testManager(t, t.TempDir(), false)

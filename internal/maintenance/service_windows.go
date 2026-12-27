@@ -9,17 +9,26 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
+	"tungsten/internal/instance"
 	"tungsten/internal/ipc"
 )
+
+func serviceStartType() uint32 {
+	// Installation still starts the dev service for the current session.
+	if instance.Dev {
+		return mgr.StartManual
+	}
+	return mgr.StartAutomatic
+}
 
 func checkService(s *mgr.Service, app, data, sid string) (bool, error) {
 	cfg, e := s.Config()
 	if e != nil {
 		return false, e
 	}
-	expected := windows.ComposeCommandLine([]string{filepath.Join(app, "TungstenService.exe"), "--owner", sid, "--data", data})
+	expected := windows.ComposeCommandLine([]string{filepath.Join(app, instance.ServiceExe), "--owner", sid, "--data", data})
 	if !strings.EqualFold(cfg.BinaryPathName, expected) || !strings.EqualFold(cfg.ServiceStartName, "LocalSystem") ||
-		cfg.ServiceType != windows.SERVICE_WIN32_OWN_PROCESS || cfg.StartType != mgr.StartAutomatic {
+		cfg.ServiceType != windows.SERVICE_WIN32_OWN_PROCESS || cfg.StartType != serviceStartType() {
 		return false, ErrUnsafe
 	}
 	deps, e := s.ListDependentServices(svc.AnyActivity)
@@ -33,8 +42,8 @@ func checkService(s *mgr.Service, app, data, sid string) (bool, error) {
 	return info.State == svc.Running, nil
 }
 func createService(m *mgr.Mgr, app, data, sid string) (*mgr.Service, error) {
-	return m.CreateService(ipc.ServiceName, filepath.Join(app, "TungstenService.exe"),
-		mgr.Config{StartType: mgr.StartAutomatic, DisplayName: "Tungsten", Description: "Tungsten network service", ErrorControl: mgr.ErrorNormal},
+	return m.CreateService(ipc.ServiceName, filepath.Join(app, instance.ServiceExe),
+		mgr.Config{StartType: serviceStartType(), DisplayName: instance.Name, Description: instance.Name + " network service", ErrorControl: mgr.ErrorNormal},
 		"--owner", sid, "--data", data)
 }
 func setServiceACL(s *mgr.Service, sid string) error {
