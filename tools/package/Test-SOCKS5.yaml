@@ -1,0 +1,11 @@
+# Тестовый профиль для импорта в Tungsten. Сервер вымышленный.
+#@wt:Kind = socks5
+#@wt:AllowedApps = demo-chat.exe, demo-reader.exe, demo-notes.exe
+#@wt:DisallowedApps = demo-updater.exe
+#@wt:AllowedIPs = 198.51.100.0/24
+#@wt:DisallowedIPs = 198.51.100.10/32
+outbounds:
+  - protocol: socks
+    settings:
+      address: 192.0.2.10
+      port: 1080

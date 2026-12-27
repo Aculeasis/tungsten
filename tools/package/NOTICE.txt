@@ -1,0 +1,23 @@
+Additional notices for code included in Go packages
+
+github.com/apernet/quic-go/internal/utils/tree/tree.go
+Copyright (c) 2017 Ross Oreto
+MIT terms in github.com_apernet_quic-go-LICENSE.txt
+
+github.com/wailsapp/go-webview2/pkg/edge/guid.go (adapted from go-ole)
+Copyright © 2013-2017 Yasuhiro Matsumoto, <mattn.jp@gmail.com>
+MIT terms in github.com_wailsapp_go-webview2-LICENSE.txt
+
+google.golang.org/protobuf/types/known (anypb, durationpb, timestamppb)
+Copyright 2008 Google Inc.  All rights reserved.
+BSD terms in google.golang.org_protobuf-LICENSE.txt
+
+github.com/pion/stun/v3/internal/hmac/hmac.go
+Copyright 2009 The Go Authors. All rights reserved.
+BSD terms in Go.txt
+
+github.com/pion/transport/v4/utils/xor/xor_generic.go
+Copyright 2013 The Go Authors. All rights reserved.
+BSD terms in Go.txt
+Copyright (c) 2026 The Pion community <https://pion.ly>
+MIT terms in github.com_pion_transport_v4-LICENSE.txt

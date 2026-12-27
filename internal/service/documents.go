@@ -1,0 +1,323 @@
+package service
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf16"
+
+	"tungsten/internal/engine"
+	"tungsten/internal/model"
+	"tungsten/internal/profile"
+	"tungsten/internal/routing"
+	"tungsten/internal/storage"
+)
+
+var errNotFound = model.Problem("profileMissing")
+var errNameTaken = model.Problem("profileNameTaken")
+
+// Name and Source are the persisted document. Imports can replace it under
+// the same ID. Changing a session, a selection or a different profile must
+// not invalidate an open editor.
+func editableProfile(p model.Profile) model.Profile {
+	h := sha256.New()
+	h.Write([]byte(p.Name))
+	h.Write([]byte{0})
+	h.Write([]byte(p.Source))
+	p.Revision = hex.EncodeToString(h.Sum(nil))
+	return p
+}
+
+func indexOf(d storage.Data, id string) int {
+	return slices.IndexFunc(d.Profiles, func(p model.Profile) bool { return p.ID == id })
+}
+func nameIndex(d storage.Data, name, kind string) int {
+	return slices.IndexFunc(d.Profiles, func(p model.Profile) bool { return p.Kind == kind && strings.EqualFold(name, p.Name) })
+}
+
+// A batch only appends or replaces in place, so the indexes stay valid.
+// Long names can share a stem after reserving space for a copy number.
+type profileNames struct {
+	index map[string]int
+	last  map[copySeries]int
+}
+
+type copySeries struct {
+	stem  string
+	width int
+}
+
+func indexNames(profiles []model.Profile) profileNames {
+	n := profileNames{index: make(map[string]int, len(profiles)), last: make(map[copySeries]int)}
+	for i, p := range profiles {
+		n.index[p.NameKey()] = i
+	}
+	return n
+}
+
+func (n profileNames) copyName(p model.Profile) string {
+	name := p.Name
+	for i := 1; ; i++ {
+		suffix := "(" + strconv.Itoa(i) + ")"
+		p.Name = name
+		remaining := model.MaxNameUnits - len(suffix)
+		for pos, r := range name {
+			remaining -= utf16.RuneLen(r)
+			if remaining < 0 {
+				p.Name = name[:pos]
+				break
+			}
+		}
+		// Moving from (9) to (10) can shorten the stem. Keep separate
+		// counters so a shorter name can still use its first free number.
+		k := copySeries{p.NameKey(), len(suffix)}
+		if last := n.last[k]; last >= i {
+			i = last
+			continue
+		}
+		if _, taken := n.index[k.stem+suffix]; !taken {
+			n.last[k] = i
+			return p.Name + suffix
+		}
+	}
+}
+func (m *Manager) clone() storage.Data {
+	d := m.data
+	d.Profiles = slices.Clone(d.Profiles)
+	d.Approvals = maps.Clone(d.Approvals)
+	return d
+}
+func (m *Manager) change(id, name, kind string) (any, error) {
+	d := m.clone()
+	i := indexOf(d, id)
+	if i < 0 {
+		return nil, errNotFound
+	}
+	p := d.Profiles[i]
+	if kind != "duplicate" && m.sessions[id] != nil {
+		return nil, errors.New("Сначала отключите профиль")
+	}
+	switch kind {
+	case "delete":
+		d.Profiles = slices.Delete(d.Profiles, i, i+1)
+		if d.Selected == id {
+			d.Selected = ""
+			if len(d.Profiles) > 0 {
+				d.Selected = d.Profiles[min(i, len(d.Profiles)-1)].ID
+			}
+		}
+		d.Settings.AutoProfiles = slices.DeleteFunc(slices.Clone(d.Settings.AutoProfiles), func(item string) bool { return item == id })
+		d.Restore = slices.DeleteFunc(slices.Clone(d.Restore), func(item string) bool { return item == id })
+		delete(d.Approvals, id)
+	case "rename":
+		if err := model.ValidProfileName(name); err != nil {
+			return nil, err
+		}
+		if j := nameIndex(d, name, p.Kind); j >= 0 && j != i {
+			return nil, errNameTaken
+		}
+		d.Profiles[i].Name = name
+	case "duplicate":
+		if len(d.Profiles) >= model.MaxProfilesPerImport {
+			return nil, model.Problem("storeLimit")
+		}
+		p.ID = storage.NewID()
+		p.Name = indexNames(d.Profiles).copyName(p)
+		if err := model.ValidProfileName(p.Name); err != nil {
+			return nil, err
+		}
+		d.Profiles = append(d.Profiles, p)
+	default:
+		return nil, errors.New("Неизвестная операция")
+	}
+	if err := m.commit(d); err != nil {
+		return nil, err
+	}
+	if kind == "duplicate" {
+		return editableProfile(p), nil
+	}
+	delete(m.problems, id)
+	return true, nil
+}
+
+func validateTransport(p model.Profile) error {
+	if err := profile.ValidateEndpoint(p); err != nil {
+		return err
+	}
+	return engine.Validate(p)
+}
+
+func parseInput(p model.Profile, mode string, newProfile bool) (model.Profile, error) {
+	var q model.Profile
+	var e error
+	if len(p.Source) > model.MaxProfileBytes {
+		return q, errors.New("Превышен размер профиля 256 КБ")
+	}
+	switch mode {
+	case "text":
+		// The editor already initialized its fields. Switching a new draft
+		// to text must not reinstate DNS that the user explicitly removed.
+		if newProfile && p.Fields == nil {
+			q, e = profile.ParseNew(p.Name, p.Source)
+		} else {
+			q, e = profile.Parse(p.Name, p.Source)
+		}
+	case "form":
+		q, e = profile.Render(p)
+	default:
+		e = errors.New("Выберите форму или редактирование текста")
+	}
+	if e != nil {
+		return q, e
+	}
+	if len(q.Source) > model.MaxProfileBytes {
+		return q, errors.New("Превышен размер профиля 256 КБ")
+	}
+	q.ID = p.ID
+	if q.Native != "" {
+		if err := validateTransport(q); err != nil {
+			return q, err
+		}
+	}
+	if _, err := routing.Compile(q, model.DefaultSettings()); err != nil {
+		return q, err
+	}
+	if ts := q.Fields["ScriptExecTimeout"]; ts != "" {
+		n, e := strconv.Atoi(ts)
+		if e != nil || n < 1 || n > 600 {
+			return q, errors.New("Укажите тайм-аут от 1 до 600 секунд")
+		}
+	}
+	return q, nil
+}
+func (m *Manager) save(req model.Request) (model.Profile, error) {
+	p, e := parseInput(req.Profile, req.Mode, req.Profile.ID == "")
+	if e != nil {
+		return p, e
+	}
+	if err := model.ValidProfileName(p.Name); err != nil {
+		return p, err
+	}
+	d := m.clone()
+	i := indexOf(d, p.ID)
+	if p.ID != "" && i < 0 {
+		return p, errNotFound
+	}
+	if i >= 0 && req.Profile.Revision != editableProfile(d.Profiles[i]).Revision {
+		return p, model.Problem("profileChanged")
+	}
+	if j := nameIndex(d, p.Name, p.Kind); j >= 0 && j != i {
+		return p, errNameTaken
+	}
+	active := m.sessions[p.ID] != nil
+	var prepared model.Profile
+	var policy *routing.Policy
+	if active && req.Reconnect {
+		if prepared, policy, e = m.prepared(p); e != nil {
+			return p, e
+		}
+	}
+	if i < 0 {
+		if len(d.Profiles) >= model.MaxProfilesPerImport {
+			return p, model.Problem("storeLimit")
+		}
+		p.ID = storage.NewID()
+		d.Profiles = append(d.Profiles, p)
+		if d.Selected == "" {
+			d.Selected = p.ID
+		}
+	} else {
+		if d.Approvals[p.ID] != "" && scriptDigest(d.Profiles[i]) != scriptDigest(p) {
+			delete(d.Approvals, p.ID)
+		}
+		d.Profiles[i] = p
+	}
+	if e = m.commit(d); e != nil {
+		return p, e
+	}
+	delete(m.problems, p.ID)
+	if active && req.Reconnect {
+		if e = m.activate(prepared, policy, false); e != nil {
+			return p, fmt.Errorf("Изменения записаны. %w", e)
+		}
+	}
+	return editableProfile(p), nil
+}
+
+func checkSettings(s model.Settings, d storage.Data) error {
+	if len(s.AutoProfiles) > model.MaxActive {
+		return model.Problem("profileLimit")
+	}
+	if !s.Valid() {
+		return model.Problem("invalidSettings")
+	}
+	if err := routing.ValidateRules(s.Rules); err != nil {
+		return err
+	}
+	for _, id := range s.AutoProfiles {
+		if indexOf(d, id) < 0 {
+			return errNotFound
+		}
+	}
+	if s.Startup == "selected" {
+		return checkGroup(startupIDs(s, nil, ""), s, d)
+	}
+	return nil
+}
+func checkGroup(ids []string, s model.Settings, d storage.Data) error {
+	var list []*routing.Policy
+	for _, id := range ids {
+		i := indexOf(d, id)
+		if i < 0 {
+			return errNotFound
+		}
+		q, e := routing.Compile(d.Profiles[i], s)
+		if e != nil {
+			return e
+		}
+		list = append(list, q)
+	}
+	return routing.Check(list)
+}
+func (m *Manager) update(s model.Settings) error {
+	if e := checkSettings(s, m.data); e != nil {
+		return e
+	}
+	d := m.data
+	d.Settings = s
+	if !s.MultiConnect {
+		if len(m.sessions) > 1 {
+			return errors.New("Сначала оставьте не более одного активного подключения")
+		}
+		for id := range m.sessions {
+			d.Selected = id
+		}
+	}
+	if s.Encryption == m.data.Settings.Encryption {
+		return m.commitIndex(d)
+	}
+	return m.commit(d)
+}
+
+func (m *Manager) export(id string, all bool) (model.ImportFile, error) {
+	if all {
+		zip, e := storage.Export(m.data)
+		return model.ImportFile{Name: "Tungsten.zip", Data: zip}, e
+	}
+	p := m.find(id)
+	if p == nil {
+		return model.ImportFile{}, errNotFound
+	}
+	// A display name may start with whitespace. Suggest a safe basename
+	// without changing the saved name or the backup's profile references.
+	name := strings.TrimSpace(p.Name)
+	if model.ValidProfileName(name) != nil {
+		name = "Tungsten"
+	}
+	return model.ImportFile{Name: name + storage.SourceExtension(p.Kind), Data: []byte(p.Source)}, nil
+}

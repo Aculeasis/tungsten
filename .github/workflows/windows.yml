@@ -1,0 +1,92 @@
+name: Windows
+on:
+  pull_request:
+  push:
+    branches: ['**']
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Test desktop UI
+        run: node --test ./internal/desktop/webtest/ui.test.cjs
+      - name: Validate installer scripts with synthetic files
+        run: ./tools/Test-InstallerFiles.ps1
+      - name: Build and verify Windows packages
+        shell: pwsh
+        env:
+          PUBLIC_KEY: ${{ vars.TUNGSTEN_UPDATE_PUBLIC_KEY }}
+        run: |
+          $params = @{}
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            if ($env:GITHUB_REF_NAME -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-beta(\.[0-9]+)?)?$') { throw 'Invalid release tag.' }
+            if (-not $env:PUBLIC_KEY) { throw 'Missing TUNGSTEN_UPDATE_PUBLIC_KEY variable.' }
+            $params = @{
+              Version = $env:GITHUB_REF_NAME.Substring(1)
+              Repository = $env:GITHUB_REPOSITORY
+              UpdatePublicKey = $env:PUBLIC_KEY
+            }
+          }
+          ./tools/build.ps1 -Test -Setup @params
+          if ($params.Count) { ./tools/release/source.ps1 -Version $params.Version }
+      - uses: actions/upload-artifact@v6
+        if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+        with:
+          name: windows-release
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+          path: |
+            dist/Tungsten-*-windows-amd64-portable.zip
+            dist/Tungsten-*-windows-amd64-setup.exe
+            dist/Tungsten-*-source.zip
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+    environment: release
+    concurrency: release-${{ github.ref }}
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: windows-release
+          path: dist
+      - name: Build signing tool
+        run: go build -mod=readonly -o sign.exe ./tools/release
+      - name: Sign and verify installer manifest
+        shell: pwsh
+        env:
+          PUBLIC_KEY: ${{ vars.TUNGSTEN_UPDATE_PUBLIC_KEY }}
+          TUNGSTEN_UPDATE_SEED: ${{ secrets.TUNGSTEN_UPDATE_SEED }}
+        run: ./sign.exe sign $env:GITHUB_REF_NAME.Substring(1) $env:GITHUB_REPOSITORY $env:PUBLIC_KEY dist
+      - name: Publish completed release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./tools/release/publish.ps1 -Tag $env:GITHUB_REF_NAME -Repository $env:GITHUB_REPOSITORY

@@ -1,0 +1,29 @@
+# Local build inputs and UI test captures
+/.research/
+
+# Build artifacts and private data
+/dist/
+/.cache/
+/.private/
+/build/
+/.idea/
+/.vscode/
+**/__pycache__/
+*.pyc
+*.exe
+*.dll
+*.sys
+*.syso
+*.pdb
+*.msi
+*.test
+*.log
+*.dmp
+*.dapi
+*.conf
+*.key
+*.pfx
+*.pem
+.env
+.env.*
+!.env.example

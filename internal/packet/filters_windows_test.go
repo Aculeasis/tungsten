@@ -1,0 +1,108 @@
+//go:build windows && amd64
+
+package packet
+
+import (
+	"encoding/binary"
+	"os"
+	"path/filepath"
+	"runtime"
+	"syscall"
+	"testing"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+func TestDriverValidation(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "WinDivert.dll")
+	if verifyDriver(path) == nil || verifyDriver("WinDivert.dll") == nil {
+		t.Fatal("missing or relative path accepted")
+	}
+	for _, name := range []string{"WinDivert.dll", "WinDivert64.sys"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("synthetic"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if verifyDriver(path) == nil {
+		t.Fatal("unrecognized components accepted")
+	}
+}
+
+// Exercise just the user-mode parser and checksum helpers shipped with
+// the package. This never calls WinDivertOpen, opens a driver handle,
+// attaches filters to Windows, or receives/sends any real packets.
+func TestPackagedFilters(t *testing.T) {
+	path := os.Getenv("TUNGSTEN_TEST_DLL")
+	if path == "" {
+		t.Skip("run tools/build.ps1 to check the packaged DLL")
+	}
+	if e := verifyDriver(path); e != nil {
+		t.Fatal(e)
+	}
+	h, e := windows.LoadLibraryEx(path, 0, windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
+	if e != nil {
+		t.Fatal(e)
+	}
+	dll := &windows.DLL{Handle: h}
+	defer dll.Release()
+	find := func(name string) *windows.Proc {
+		p, e := dll.FindProc(name)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return p
+	}
+	compile := find("WinDivertHelperCompileFilter")
+	eval := find("WinDivertHelperEvalFilter")
+	driver := divertDriver{checksums: find("WinDivertHelperCalcChecksums")}
+	for layer, expr := range map[uintptr]string{0: clientPackets, 3: socketEvents} {
+		src, _ := syscall.BytePtrFromString(expr)
+		var pos uint32
+		ok, _, _ := compile.Call(uintptr(unsafe.Pointer(src)), layer, 0, 0, 0, uintptr(unsafe.Pointer(&pos)))
+		runtime.KeepAlive(src)
+		if ok == 0 {
+			t.Fatalf("invalid expression on layer %d at position %d", layer, pos)
+		}
+	}
+	filter, _ := syscall.BytePtrFromString(clientPackets)
+	const outbound = 1 << 17
+	const loopback = 1 << 18
+	const ipv6 = 1 << 20
+	match := func(data []byte, flags uint32, want bool) {
+		t.Helper()
+		a := divertAddress{Flags: flags}
+		ok, _, _ := eval.Call(uintptr(unsafe.Pointer(filter)), uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)), uintptr(unsafe.Pointer(&a)))
+		runtime.KeepAlive(filter)
+		runtime.KeepAlive(data)
+		if (ok != 0) != want {
+			t.Fatalf("packet version %d flags %x: matched=%v, expected=%v", data[0]>>4, flags, ok != 0, want)
+		}
+	}
+	for _, v := range []byte{4, 6} {
+		var flags uint32
+		if v == 6 {
+			flags |= ipv6
+		}
+		for _, p := range []byte{6, 17} {
+			b := syntheticPacket(v, p, 2)
+			if v == 4 {
+				b[8] = 64
+			} else {
+				b[7] = 64
+			}
+			if !driver.fixChecksums(b, &divertAddress{Flags: flags | outbound}) {
+				t.Fatal("checksum helper failed")
+			}
+			match(b, flags|outbound, true)
+			match(b, flags, false)
+			match(b, flags|outbound|loopback, false)
+		}
+	}
+	frag := syntheticPacket(4, 17, 0)
+	binary.BigEndian.PutUint16(frag[6:], 1)
+	match(frag, outbound, true)
+	frag[9] = 1
+	match(frag, outbound, false)
+}

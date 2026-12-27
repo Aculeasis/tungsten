@@ -1,0 +1,150 @@
+//go:build windows && amd64
+
+package packet
+
+import (
+	"encoding/binary"
+	"net/netip"
+	"testing"
+
+	"golang.org/x/sys/windows"
+)
+
+func TestSocketTupleReusedByAnotherProcess(t *testing.T) {
+	owners := newOwners()
+	c, wire := testCapture(func(f Flow) Route { return Route{Block: f.PID != 123} })
+	defer c.cancel()
+	p := syntheticPacket(4, 17, 0)
+	info, _ := parsePacket(p)
+	key := keyFor(info.flow)
+	var addr divertAddress
+	c.handlePacket(p, &addr)
+	before := c.flows[key]
+	if before == nil || wire.count != 1 {
+		t.Fatal("missing initial direct route")
+	}
+	c.retireOtherOwner(key, 123)
+	if c.flows[key] != before || before.ctx.Err() != nil {
+		t.Fatal("same owner interrupted")
+	}
+	socket := divertAddress{Flags: 4 << 8}
+	d := socket.Data[:]
+	binary.LittleEndian.PutUint64(d, 100)
+	binary.LittleEndian.PutUint32(d[16:], 234)
+	for i, ip := range []netip.Addr{key.source.Addr(), key.destination.Addr()} {
+		a := ip.As16()
+		for j := range 4 {
+			binary.LittleEndian.PutUint32(d[20+i*16+4*j:], binary.BigEndian.Uint32(a[12-4*j:]))
+		}
+	}
+	binary.LittleEndian.PutUint16(d[52:], key.source.Port())
+	binary.LittleEndian.PutUint16(d[54:], key.destination.Port())
+	d[56] = 17
+	observed, pid := owners.observe(socket)
+	if observed != key || pid != 234 {
+		t.Fatal("invalid CONNECT event")
+	}
+	c.retireOtherOwner(observed, pid)
+	if before.ctx.Err() == nil || c.flows[key] != nil {
+		t.Fatal("stale tuple retained")
+	}
+	c.identify = func(f Flow) Flow { f.PID = owners.hint(f); return f }
+	c.handlePacket(p, &addr)
+	if wire.count != 1 || c.flows[key].flow.PID != 234 {
+		t.Fatal("old route leaked into a different process")
+	}
+	// Repeated assignments of an identical tuple must not leak endpoint IDs.
+	for i := range 100 {
+		binary.LittleEndian.PutUint64(d, uint64(i+1))
+		owners.observe(socket)
+	}
+	if len(owners.endpoints) != 1 {
+		t.Fatal("stale endpoint index")
+	}
+	socket.Flags = 7 << 8
+	owners.observe(socket)
+	if owners.hint(info.flow) != 0 {
+		t.Fatal("hint retained after close")
+	}
+}
+
+// Unconnected UDP sockets can reuse a local port without a CONNECT hint.
+// The same tuple must not let a new owner's query follow a cached route.
+func TestDNSRechecksOwnerOnUDPPortReuse(t *testing.T) {
+	calls := 0
+	c, wire := testCapture(func(f Flow) Route {
+		calls++
+		return Route{Block: f.App != "direct.exe"}
+	})
+	defer c.cancel()
+	p := syntheticPacket(4, 17, 0)
+	binary.BigEndian.PutUint16(p[22:24], 53)
+	var addr divertAddress
+	for _, step := range []struct {
+		pid               uint32
+		app               string
+		direct, decisions int
+	}{
+		{123, "direct.exe", 1, 1},
+		{123, "direct.exe", 2, 1},
+		{456, "blocked.exe", 2, 2},
+		{456, "direct.exe", 3, 3},
+		{0, "", 3, 4},
+	} {
+		c.identify = func(f Flow) Flow {
+			f.PID, f.App = step.pid, step.app
+			return f
+		}
+		c.handlePacket(p, &addr)
+		if wire.count != step.direct || calls != step.decisions {
+			t.Fatalf("PID %d, %q: direct=%d, decisions=%d", step.pid, step.app, wire.count, calls)
+		}
+	}
+}
+
+func TestTableScratchReuse(t *testing.T) {
+	p, err := parsePacket(syntheticPacket(4, 17, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b ownerBuffer
+	var count int
+	pid := uint32(12)
+	read := func(data []byte, size *uint32) uintptr {
+		count++
+		if *size < 32<<10 {
+			*size = 32 << 10
+			return uintptr(windows.ERROR_INSUFFICIENT_BUFFER)
+		}
+		binary.LittleEndian.PutUint32(data, 1)
+		src := p.flow.Source.Addr().As4()
+		copy(data[4:8], src[:])
+		binary.BigEndian.PutUint16(data[8:], p.flow.Source.Port())
+		binary.LittleEndian.PutUint32(data[12:], pid)
+		*size = 16
+		return 0
+	}
+	if b.lookup(p.flow, read) != pid || count != 2 {
+		t.Fatal("did not retry growing table")
+	}
+	pid = 13
+	if b.lookup(p.flow, read) != pid || count != 3 {
+		t.Fatal("did not reuse capacity or returned stale process")
+	}
+	if n := testing.AllocsPerRun(1000, func() {
+		if b.lookup(p.flow, read) != pid {
+			t.Fatal("owner")
+		}
+	}); n != 0 {
+		t.Fatal("steady-state allocations", n)
+	}
+	if b.lookup(p.flow, func(_ []byte, size *uint32) uintptr {
+		*size = 17 << 20
+		return uintptr(windows.ERROR_INSUFFICIENT_BUFFER)
+	}) != 0 || len(b.data) > 16<<20 {
+		t.Fatal("unbounded table")
+	}
+	if b.lookup(p.flow, func(_ []byte, size *uint32) uintptr { *size = 12; return 0 }) != 0 {
+		t.Fatal("stale tail after a short reply")
+	}
+}

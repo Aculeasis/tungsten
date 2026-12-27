@@ -1,0 +1,86 @@
+# Architecture
+
+[Overview](../README.md) · [Development](development.md) · [Design decisions](decisions.md)
+
+The desktop sends commands and displays state. The Windows service owns active sessions, routing policy and packet capture. Once a session starts, packets can flow with both windows closed.
+
+```text
+Tungsten.exe                              TungstenService.exe (LocalSystem)
+Win32 / WebView2 → Go bridge ── pipes ──► service.Manager
+                                            ├─ profile → storage
+                                            ├─ routing → published policy
+                                            └─ engine sessions
+
+Windows TCP/UDP → WinDivert → flow lookup → route decision
+                                              ├─ direct → Windows
+                                              ├─ block  → drop
+                                              └─ tunnel → gVisor → session.Dial
+```
+
+## Process boundaries
+
+[Win32](../internal/desktop/app_windows.go) takes a session mutex before [opening the backend](../cmd/tungsten/main_windows.go). A second launch activates the existing window without opening the store. After exit confirmation, Preferences stops accepting edits until shutdown or a failed disconnect or Setup handoff. The client finishes local writes and cancels outstanding waits for service replies. A command the service already accepted can still finish.
+
+Each window uses [embedded WebView2 assets](../internal/desktop/webview_windows.go). The [page binding](../internal/desktop/web/binding.js) checks message size before posting and reserves capacity for the exit response. The [Go bridge](../internal/desktop/bridge_windows.go) handles user file access and translates UI actions into [requests](../internal/model/request.go).
+
+| Mode | Backend | Store |
+| --- | --- | --- |
+| Service registered (Portable or Setup) | [Windows service](../cmd/tungsten-service/main_windows.go) via `ipc.Remote` | `%ProgramData%\Tungsten` |
+| Before service installation, including `--local` | In-process manager via `ipc.Local` with networking disabled | `%ProgramData%\Tungsten` |
+
+If a registered service is unreachable, the desktop reports a connection error. The editor never takes over a registered service's files. A live editor pins the store directory. The [maintenance helper](../internal/maintenance/install_windows.go) stages validated files with fresh permissions when switching between the owner and SYSTEM. It drops script approvals at this boundary. A service upgrade keeps the private directory intact. The optional [machine-scoped DPAPI protection](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) allows either identity to decrypt profiles. Anyone on this machine with a copy of the encrypted file can also decrypt it. Keep the directory ACL and any backups private.
+
+## Distribution and updates
+
+The service runs from `%ProgramFiles%\Tungsten Service`. Its protected installation state records the owner, mode, version, hashes and Setup client directory. The client checks the maintenance binary against its build-time hash. The helper verifies the service and WinDivert files against embedded hashes. It also checks the SHA-256 digest of the final client against the signature in `package-manifest.json` using an embedded per-build public key. It records that digest before starting the service. This pairs the binaries within one build. It does not authenticate the publisher. The marker in the Setup directory controls the client UI. The helper independently enforces the recorded mode and checks the existing SCM entry.
+
+The desktop owns [update settings](../internal/desktop/updates_windows.go) in `%LOCALAPPDATA%\Tungsten\updates.json`. GitHub checks run only while the UI process is alive. The [release client](../internal/release/github.go) derives URLs from a fixed repository and parsed tags. Only Setup clients may download the matching signed installer. The client verifies the manifest and file, starts Setup and waits for its elevated process to signal readiness before exiting.
+
+With **Use VPN for updates** enabled, the desktop asks the [service](../internal/service/update.go) for a route at the start of each check or download. The service returns a session identifier that changes on reconnect. Each HTTPS connection uses the authenticated command pipe to request a stream to an allowed GitHub host on port 443. The pipe carries TLS bytes after the service acknowledges the request. The desktop still handles TLS, redirects, file writes and verification. Closing the pipe cancels the operation, and closing the session interrupts the stream.
+
+The [IPC client](../internal/ipc/pipe_windows.go) checks the named pipe server PID against Windows service status. The regular pipe admits the installation owner, administrators and SYSTEM. The administrative pipe restricts script approval to administrators and SYSTEM. Before reading requests on either pipe, the service obtains the client PID from Windows and [checks the executable](../internal/maintenance/client_windows.go) against the protected client digest. It caches the check for a live process handle. Identical version strings do not grant access. This check cannot protect against code running inside the approved process. [Manager.Call](../internal/service/handler.go) uses the channel to determine privilege.
+
+## Following a profile edit
+
+1. **Parse.** [The submission handler](../internal/service/documents.go) uses `profile.ParseNew` for new raw input, `profile.Parse` for existing text and backup entries, and `profile.Render` for form edits. Render patches the document and parses it again. [Profile](../internal/model/profile.go) separates editable `Source`, form `Fields`, routing `Options` and engine-only `Native`. Proxy `Sections` supply inactive controls when switching modes. The renderer reads the original sections from `Source`.
+2. **Validate.** [WG parsing](../internal/profile/wg.go) rebuilds the native sections from recognized fields. [Proxy parsing](../internal/profile/yaml.go) normalizes JSON to YAML for editing and produces JSON containing only `outbounds` for the engine. A preview checks the available engine input and routing options without writing to disk or opening a session.
+3. **Commit.** [Storage](../internal/storage/storage.go) writes changed payloads before atomically replacing `index.json`. It checks that replacements can be read before deleting old files. [Metadata-only updates](../internal/storage/metadata.go), such as selecting a profile, reuse existing payloads. If cleanup requires recovery, the manager suspends writes and script execution until a successful reload.
+4. **Publish.** [The manager](../internal/service/manager.go) publishes an immutable view. A new revision returns a full [state](../internal/model/state.go). A matching revision returns just the live summaries. Logs have their own revision. Ordinary snapshots omit profile source, credentials and scripts. Read and export are explicit requests.
+
+A running session holds the inputs it started with. Saving can change the stored endpoint while the live endpoint stays the same. [Reconnect](decisions.md#why-can-the-saved-and-active-profiles-differ) controls when the service replaces that session.
+
+[Import](../internal/service/import.go) resolves conflicts in a working copy and maps backup paths to local IDs before committing. Preferences waits for earlier writes before a restore, then merges only fields edited during that operation. When both sides change the same rule list, the restored list wins and the user is asked to repeat the edit. Each desktop settings write includes its starting values. The service compares them under the same lock as the commit, so a delayed write cannot undo a restore that finished after the last poll.
+
+An [editor revision](../internal/service/documents.go) identifies the name and source originally read for a profile. It survives form and text previews. Saving an existing profile requires the same revision under the manager lock. This prevents a stale draft from overwriting an import that reused the ID. Other profiles and connection counters can change without invalidating the draft.
+
+## Starting and stopping a session
+
+[Lifecycle code](../internal/service/lifecycle.go) compiles policy, checks conflicts against the other sessions and validates the engine configuration. The first activation opens shared capture. The manager publishes the new route before opening its transport. Until a dial function is available, packets assigned to that route are blocked.
+
+| Profile | Engine implementation |
+| --- | --- |
+| WireGuard and AmneziaWG | [AmneziaWG](../internal/engine/awg_windows.go) with an in-memory interface. Plain WireGuard leaves the protocol extensions disabled. The [Windows wrapper](../internal/wgconf/config_windows.go) translates configuration for the device. |
+| Xray and SOCKS5 | [Xray-core](../internal/engine/xray.go) with a separate instance per profile. Client validation limits supported outbounds and rejects settings that could access local files or create listeners. |
+
+The manager serializes mutations. A stop request marks its target before waiting for the management lock. It can cancel an open in progress and prevent a retry while the old transport closes. Stopping all sessions also stops the remainder of an automatic startup group. Reconnecting replaces one session while capture stays open. Stopping the last session closes capture.
+
+In single-connection mode, the same replacement path handles a profile switch. It removes the previous profile ID and publishes the new policy in one route table update. With multiple connections enabled the service checks the other sessions for conflicts and retains them.
+
+The [external IP lookup](../internal/engine/externalip.go) runs asynchronously after confirmation, outside the forwarding and measurement paths. Xray and SOCKS5 use a domain destination on the active outbound. WG and AWG resolve the provider inside the tunnel using profile DNS or, if absent, Cloudflare DNS on that in-memory stack only. The client renders the country flag locally. [Privacy settings and limitations](decisions.md#what-does-the-external-ip-show) apply per machine.
+
+The native bridge marks state polls from the visible main window independently of latency settings. The [IP retry schedule](../internal/service/externalip.go) switches to hourly retries when the signal expires after three seconds. Each connected session has its own pending request, provider cooldowns and retry count. A FreeIPAPI timeout starts ipify in the same worker without waiting for another manager tick. An address from ipify schedules one location check five minutes later.
+
+Only the visible main window can request [proxy latency checks](../internal/service/latency.go) with its state poll. The service verifies the selected session, applies the machine-wide interval for the current view and allows one check at a time. It publishes the last minute of results and retains the latest reading for longer intervals. Closing the UI stops latency checks. The [HTTPS transport](../internal/engine/latency.go) reuses the selected session's outbound without feeding the traffic or TCP counters.
+
+[Lifecycle scripts](../internal/service/scripts_windows.go) run as SYSTEM only after local approval. `PreUp` precedes transport startup. `PostUp` runs once per activation after the connection is confirmed. Shutdown cancels a pending `PostUp` and runs `PreDown` and `PostDown` around transport closure.
+
+## Following a packet
+
+1. [WinDivert filters](../internal/packet/driver_windows.go) select outbound, non-loopback TCP and UDP over IPv4 and IPv6. [Owner lookup](../internal/packet/owner_windows.go) matches socket events or consults Windows tables for the process behind a new flow.
+2. [Capture](../internal/packet/capture_windows.go) lets the service's own sockets pass directly to avoid recursion. For other processes, `Manager.decide` reads the published routing table without calling the UI or touching disk. It invokes [DNS or Select](../internal/routing/policy.go) depending on the destination port. An unknown PID blocks a proposed tunnel route.
+3. Direct packets return to Windows. Blocked packets are discarded. For a tunnel, the [in-memory stack](../internal/packet/stack.go) relays TCP or UDP through the selected [session's Dial method](../internal/engine/session.go). Replies go back to Windows through WinDivert. Tungsten creates no Windows network adapter and leaves system routes and DNS settings in place.
+4. The capture layer caches the decision per flow. After a table change, `Invalidate` keeps flows with the same block flag, profile and destination. `StopProfile` cancels a session's flows even when a reconnect reuses its ID.
+
+For tunneled TCP, capture tracks which handshake the client acknowledged. A late reset from a previous dial must not cancel a new attempt on the same addresses and ports. Established tunnels survive idle periods. For UDP, after two minutes without outbound traffic, recent replies extend the relay only if the local socket still belongs to the original process.
+
+[Packet integration tests](../internal/packet/transparent_integration_windows_test.go) exercise this path with simulated capture. Use the [VM probe](../tools/traffic-check/README.md) for real interception.

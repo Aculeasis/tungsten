@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96">
+  <title>Tungsten</title>
+  <rect x="1.5" y="1.5" width="93" height="93" rx="13" fill="#16293a" stroke="#56c5ff" stroke-width="3"/>
+  <path d="M13 13h8l-5 11m14 0V13l-6 8h9" fill="none" stroke="#56c5ff" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+  <path transform="translate(8 15) scale(3.2)" fill="#56c5ff" d="M2 5h4l2.2 11L11 7h3l2.8 9L19 5h4l-4.1 15h-4L12.5 11 10 20H6z"/>
+</svg>

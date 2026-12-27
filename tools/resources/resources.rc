@@ -1,0 +1,46 @@
+#include "version.h"
+
+1 ICON "tungsten.ico"
+#ifdef TUNGSTEN_SERVICE
+1 24 "service.manifest"
+#define DESCRIPTION "Tungsten Service"
+#define ORIGINAL_NAME "TungstenService.exe"
+#define INTERNAL_NAME "TungstenService"
+#elif defined(TUNGSTEN_MAINTENANCE)
+1 24 "maintenance.manifest"
+#define DESCRIPTION "Tungsten Maintenance"
+#define ORIGINAL_NAME "TungstenMaintenance.exe"
+#define INTERNAL_NAME "TungstenMaintenance"
+#else
+1 24 "client.manifest"
+#define DESCRIPTION "Tungsten"
+#define ORIGINAL_NAME "Tungsten.exe"
+#define INTERNAL_NAME "Tungsten"
+#endif
+
+1 VERSIONINFO
+ FILEVERSION TUNGSTEN_VERSION_NUM
+ PRODUCTVERSION TUNGSTEN_VERSION_NUM
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+ FILESUBTYPE 0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", DESCRIPTION
+      VALUE "FileVersion", TUNGSTEN_VERSION_TEXT
+      VALUE "InternalName", INTERNAL_NAME
+      VALUE "OriginalFilename", ORIGINAL_NAME
+      VALUE "ProductName", "Tungsten"
+      VALUE "ProductVersion", TUNGSTEN_VERSION_TEXT
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END
