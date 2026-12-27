@@ -205,7 +205,31 @@ test("process picker searches, reloads and distinguishes name rules from full pa
   assert.ok(h.doc.activeElement===h.byLabel("Processes"));
 });
 
-test("double click edits each profile and global split list in its own input",async ()=>{
+test("the rule add button is enabled only while its input has nonblank text",async ()=>{
+  const h=harness("settings","wg",{language:"en"});
+  await h.settle();
+  h.window.wtEvent("open",{section:"profiles",id:"one",tab:"split"}); await h.settle();
+  const input=h.doc.querySelectorAll("input").find(i=>i.getAttribute("placeholder")==="app.exe");
+  const add=h.byLabel("Add"), list=h.doc.querySelector(".rule-list");
+  const type=value=>{input.value=value; input.dispatch("input");};
+  assert.ok(add.disabled);
+  type("   ");
+  assert.ok(add.disabled);
+  type("test.exe");
+  assert.ok(!add.disabled);
+  type("");
+  assert.ok(add.disabled);
+  type("test.exe");
+  add.click();
+  assert.equal(list.textContent,"test.exe");
+  assert.ok(add.disabled);
+  list.querySelector("button").dispatch("keydown",{key:"F2"});
+  assert.ok(!add.disabled);
+  input.dispatch("keydown",{key:"Escape"});
+  assert.ok(add.disabled);
+});
+
+test("double click moves a rule out of each profile and global list into its own input",async ()=>{
   for (const local of [false,true]) {
     const rules={apps:["test.exe"],excludeApps:["extra.exe"],nets:["192.0.2.0/24"],excludeNets:["192.0.2.3"]};
     const h=harness("settings","wg",{global:true,rules});
@@ -216,20 +240,56 @@ test("double click edits each profile and global split list in its own input",as
     const lists=h.doc.querySelectorAll(".rule-list");
     assert.equal(lists.length,4);
     for (const list of lists) {
+      const row=h.doc.querySelectorAll(".field-row").filter(row=>row.querySelector("input")?.getAttribute("placeholder"))[lists.indexOf(list)];
+      const input=row.querySelector("input"), add=row.querySelector("button");
+      assert.ok(add.disabled);
       const item=list.querySelector("button"), text=item.textContent;
       item.click(); item.click();
       assert.equal(item.isConnected,true);
       item.dispatch("dblclick");
-      const input=h.doc.querySelectorAll(".field-row").filter(row=>row.querySelector("input")?.getAttribute("placeholder"))[lists.indexOf(list)].querySelector("input");
+      assert.ok(!add.disabled);
       assert.equal(input.value,text);
       assert.equal(h.doc.activeElement,input);
-      assert.equal(list.querySelector("button").textContent,text);
+      assert.equal(list.querySelectorAll("button").length,0);
+      assert.equal(input.selectionStart,0);
+      assert.equal(input.selectionEnd,text.length);
+      if (local) assert.equal(h.doc.querySelector("#editor-save").disabled,false);
       input.dispatch("keydown",{key:"Enter"});
       assert.equal(list.textContent,text);
       assert.equal(input.value,"");
+      assert.ok(add.disabled);
     }
     if (local) assert.ok(h.doc.querySelector("#editor-save").disabled);
   }
+});
+
+test("folder selection adds a path to the requested list and cancellation keeps the pending edit",async ()=>{
+  const h=harness("settings","wg",{language:"en"});
+  const folder="C:\\Demo\\Папка с пробелами";
+  const original=h.window.wt;
+  const results=[folder,""];
+  h.window.wt=async(method,params)=>{
+    if (method!=="pick") return original(method,params);
+    assert.equal(params.kind,"folder");
+    return results.shift();
+  };
+  await h.settle();
+  h.window.wtEvent("open",{section:"profiles",id:"one",tab:"split"}); await h.settle();
+  const [apps,excluded]=h.doc.querySelectorAll(".rule-list");
+  const select=h.doc.querySelectorAll(".rule-tools")[1].querySelector("button");
+  select.click(); await h.settle();
+  assert.equal(apps.querySelectorAll("button").length,0);
+  assert.equal(excluded.textContent,folder);
+  excluded.querySelector("button").dispatch("dblclick");
+  const input=h.doc.activeElement;
+  select.click(); await h.settle();
+  assert.equal(results.length,0);
+  assert.equal(input.value,folder);
+  assert.equal(excluded.querySelectorAll("button").length,0);
+  input.dispatch("keydown",{key:"Enter"});
+  assert.equal(excluded.textContent,folder);
+  h.doc.querySelector("#editor-save").click(); await h.settle();
+  assert.deepEqual(h.calls.find(([m])=>m==="save")[1].profile.options.rules.excludeApps,[folder]);
 });
 
 test("split rule deletion keeps the next or last row selected, F2 focuses the input",async ()=>{
@@ -250,39 +310,45 @@ test("split rule deletion keeps the next or last row selected, F2 focuses the in
   assert.equal(h.doc.activeElement.selectionEnd,5);
 });
 
-test("editing global rules preserves the original until confirmed and replaces it in place",async ()=>{
+test("moving a rule to the input updates global settings, Escape restores it and F2 edits in place",async ()=>{
   const h=harness("settings","awg",{language:"en",global:true,rules:{apps:["a.exe","b.exe","c.exe"]}});
   await h.settle();
   h.window.wtEvent("open",{section:"network"}); await h.settle();
   const list=h.doc.querySelector(".rule-list");
   const input=h.doc.querySelectorAll(".field-row").find(row=>row.querySelector("input")?.getAttribute("placeholder")==="app.exe").querySelector("input");
   list.children[1].dispatch("dblclick");
+  assert.deepEqual(list.children.map(c=>c.textContent),["a.exe","c.exe"]);
+  assert.ok(!list.querySelector(".selected"));
   input.value="replacement.exe"; input.dispatch("input");
   await new Promise(resolve=>setTimeout(resolve,420)); await h.settle();
-  assert.deepEqual(list.children.map(c=>c.textContent),["a.exe","b.exe","c.exe"]);
-  assert.equal(h.calls.filter(([m])=>m==="settings").length,0);
+  assert.deepEqual(h.state.settings.rules.apps,["a.exe","c.exe"]);
   input.dispatch("keydown",{key:"Escape"});
   assert.equal(input.value,"");
+  assert.deepEqual(list.children.map(c=>c.textContent),["a.exe","b.exe","c.exe"]);
   list.children[1].dispatch("keydown",{key:"F2"});
-  input.value="replacement.exe"; input.dispatch("keydown",{key:"Enter"});
+  assert.equal(input.value,"b.exe");
+  assert.deepEqual(list.children.map(c=>c.textContent),["a.exe","c.exe"]);
+  input.value="replacement.exe"; h.byLabel("Add").click();
   assert.deepEqual(list.children.map(c=>c.textContent),["a.exe","replacement.exe","c.exe"]);
   await new Promise(resolve=>setTimeout(resolve,420)); await h.settle();
   assert.deepEqual(h.state.settings.rules.apps,["a.exe","replacement.exe","c.exe"]);
 });
 
-test("editing tracks moved and deleted rules and never removes a duplicate on commit",async ()=>{
+test("editing a rule leaves duplicates and neighboring rows intact when moving or deleting",async ()=>{
   const h=harness("settings","awg",{language:"en",global:true,rules:{apps:["a.exe","b.exe","c.exe"]}});
   await h.settle(); h.window.wtEvent("open",{section:"network"}); await h.settle();
   const list=h.doc.querySelector(".rule-list");
   const input=h.doc.querySelectorAll(".field-row").find(row=>row.querySelector("input")?.getAttribute("placeholder")==="app.exe").querySelector("input");
   list.children[1].dispatch("dblclick");
   input.value="a.exe"; input.dispatch("keydown",{key:"Enter"});
-  assert.deepEqual(list.children.map(c=>c.textContent),["a.exe","b.exe","c.exe"]);
+  assert.deepEqual(list.children.map(c=>c.textContent),["a.exe","c.exe"]);
   list.children[1].click(); h.byLabel("Move up").click();
   input.value="new.exe"; input.dispatch("keydown",{key:"Enter"});
-  assert.deepEqual(list.children.map(c=>c.textContent),["new.exe","a.exe","c.exe"]);
-  list.children[1].dispatch("dblclick"); list.children[1].dispatch("keydown",{key:"Delete"});
-  assert.equal(input.value,"");
+  assert.deepEqual(list.children.map(c=>c.textContent),["c.exe","new.exe","a.exe"]);
+  list.children[1].dispatch("dblclick"); list.children[0].dispatch("keydown",{key:"Delete"});
+  assert.equal(input.value,"new.exe");
+  input.dispatch("keydown",{key:"Escape"});
+  assert.deepEqual(list.children.map(c=>c.textContent),["new.exe","a.exe"]);
 });
 
 test("the profile selector opens on the selected row and returns keyboard focus after selection",async ()=>{

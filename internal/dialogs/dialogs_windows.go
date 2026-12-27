@@ -20,10 +20,6 @@ var (
 	openFile       = comdlg.NewProc("GetOpenFileNameW")
 	saveFile       = comdlg.NewProc("GetSaveFileNameW")
 	extendedError  = comdlg.NewProc("CommDlgExtendedError")
-	shell          = windows.NewLazySystemDLL("shell32.dll")
-	browseFolder   = shell.NewProc("SHBrowseForFolderW")
-	folderPath     = shell.NewProc("SHGetPathFromIDListEx")
-	freeItem       = windows.NewLazySystemDLL("ole32.dll").NewProc("CoTaskMemFree")
 	user           = windows.NewLazySystemDLL("user32.dll")
 	openClipboard  = user.NewProc("OpenClipboard")
 	closeClipboard = user.NewProc("CloseClipboard")
@@ -271,14 +267,6 @@ func WriteExport(path string, data []byte) (err error) {
 	return os.Rename(name, path)
 }
 
-type browseInfo struct {
-	Owner, Root        uintptr
-	DisplayName, Title *uint16
-	Flags              uint32
-	Callback, Param    uintptr
-	Image              int32
-}
-
 // Pick prompts for a file or directory. Cancellation returns an empty path.
 func Pick(hwnd uintptr, kind string, lang Localize) (string, error) {
 	if kind == "file" {
@@ -291,25 +279,11 @@ func Pick(hwnd uintptr, kind string, lang Localize) (string, error) {
 	if kind != "folder" {
 		return "", errors.New("Неизвестный тип выбора")
 	}
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	display := make([]uint16, 32768)
-	title := wide(lang("Выберите папку", "Select a folder"))
-	info := browseInfo{Owner: hwnd, DisplayName: &display[0], Title: &title[0], Flags: 0x01 | 0x40}
-	pidl, _, _ := browseFolder.Call(uintptr(unsafe.Pointer(&info)))
-	runtime.KeepAlive(display)
-	runtime.KeepAlive(title)
-	if pidl == 0 {
-		return "", nil
+	path, err := pickFolder(hwnd, lang("Выберите папку", "Select a folder"))
+	if err != nil {
+		return "", fmt.Errorf(lang("Ошибка выбора папки. %w", "Folder dialog error. %w"), err)
 	}
-	defer freeItem.Call(pidl)
-	path := make([]uint16, 32768)
-	ok, _, _ := folderPath.Call(pidl, uintptr(unsafe.Pointer(&path[0])), uintptr(len(path)), 0)
-	runtime.KeepAlive(path)
-	if ok == 0 {
-		return "", errors.New(lang("Не удалось получить путь выбранной папки", "Could not get the selected folder path."))
-	}
-	return windows.UTF16ToString(path), nil
+	return path, nil
 }
 
 func apiError(op string, err error) error {

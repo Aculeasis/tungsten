@@ -1750,18 +1750,24 @@
       const topic=key === "nets" && profileMode && ["wg","awg"].includes(editor.kind) ? "wgNets" : labelKey;
       const entry=node("input",{"aria-label":t(labelKey),placeholder:key.toLowerCase().includes("apps") ? "app.exe" : "192.0.2.0/24",autocomplete:"off"});
       help.describe(topic,title.querySelector("span"),entry);
-      let index=-1, editing=-1;
-      const cancelEdit=() => {editing=-1; entry.value="";};
+      const addButton=iconButton("plus","add",() => add(entry.value),"small-button",true);
+      const updateAdd=() => {addButton.disabled=!entry.value.trim();};
+      const setEntry=value => {entry.value=value; updateAdd();};
+      entry.addEventListener("input",updateAdd);
+      let index=-1, editing=null;
       const edit=i => {
         if (i<0 || i>=values.length) return;
-        editing=i; entry.value=values[i];
+        const [value]=values.splice(i,1);
+        editing={index:i,value};
+        index=-1;
+        change(key); redraw();
+        setEntry(value);
         entry.focus(); entry.select();
       };
       const remove=i => {
         if (i<0 || i>=values.length) return;
         values.splice(i,1);
-        if (editing===i) cancelEdit();
-        else if (editing>i) editing--;
+        if (editing && editing.index>i) editing.index--;
         index=Math.min(i,values.length-1);
         change(key); redraw();
         const target=index<0 ? list : list.children[index];
@@ -1785,24 +1791,22 @@
       };
       const add=v => {
         v=String(v || "").trim();
-        if (!v) return;
-        const duplicate=values.indexOf(v);
-        if (duplicate>=0 && duplicate!==editing) return;
-        if (editing>=0) {
-          if (values[editing]!==v) {values[editing]=v; change(key);}
-        } else {
-          values.push(v); rules[key]=values; change(key);
-        }
-        cancelEdit(); redraw();
+        if (!v || values.includes(v)) return;
+        if (editing) {
+          index=editing.index;
+          values.splice(index,0,v);
+          editing=null;
+        } else values.push(v);
+        rules[key]=values;
+        setEntry("");
+        change(key); redraw();
       };
       entry.addEventListener("keydown",e => {
         if (e.key === "Enter") {e.preventDefault(); add(entry.value);}
-        if (e.key === "Escape" && editing>=0) {e.preventDefault(); cancelEdit();}
+        if (e.key === "Escape" && editing) {e.preventDefault(); add(editing.value);}
       });
       const move=delta => {
         const n=index+delta; if (index<0 || n<0 || n>=values.length) return;
-        if (editing===index) editing=n;
-        else if (editing===n) editing=index;
         [values[index],values[n]]=[values[n],values[index]]; index=n; change(key); redraw();
       };
       const pick=async kind => {const result=await call("pick",{kind}); if (result && entry.isConnected) add(result);};
@@ -1818,7 +1822,7 @@
             iconButton("local","processes",run(pickProcesses),"small-button")] : null,
           iconButton("up","up",() => move(-1),"small-button"),iconButton("receive","down",() => move(1),"small-button"),
           iconButton("trash","remove",() => remove(index),"small-button")),
-        node("div",{class:"field-row"},entry,iconButton("plus","add",() => add(entry.value),"small-button")),list);
+        node("div",{class:"field-row"},entry,addButton),list);
       redraw();
     }
     return root;

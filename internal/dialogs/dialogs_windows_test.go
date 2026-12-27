@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -20,8 +21,28 @@ func TestDialogLayouts(t *testing.T) {
 	if n := unsafe.Sizeof(openFileName{}); n != 152 {
 		t.Errorf("OPENFILENAMEW size = %d", n)
 	}
-	if n := unsafe.Sizeof(browseInfo{}); n != 64 {
-		t.Errorf("BROWSEINFOW size = %d", n)
+}
+
+// Exercise the real COM interface without displaying a modal dialog.
+func TestFolderDialogOptions(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED); err != nil && err != windows.Errno(windows.S_FALSE) {
+		t.Fatal(err)
+	}
+	defer windows.CoUninitialize()
+	d, err := newFolderDialog("Выберите папку")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.release()
+	var flags uint32
+	if err := d.call(getOptions, uintptr(unsafe.Pointer(&flags))); err != nil {
+		t.Fatal(err)
+	}
+	const want = fosPickFolders | fosForceFileSystem | fosPathMustExist | fosNoChangeDir
+	if flags&want != want {
+		t.Errorf("folder dialog options = %#x, want flags %#x", flags, want)
 	}
 }
 
@@ -121,7 +142,7 @@ func TestProfileFiles(t *testing.T) {
 
 // Resolve exports without displaying dialogs or accessing clipboard contents.
 func TestSystemExports(t *testing.T) {
-	for _, p := range []*windows.LazyProc{openFile, saveFile, extendedError, browseFolder, folderPath, freeItem,
+	for _, p := range []*windows.LazyProc{openFile, saveFile, extendedError, coCreateInstance,
 		openClipboard, closeClipboard, emptyClipboard, getClipboard, setClipboard, hasClipboard,
 		globalAlloc, globalFree, globalLock, globalUnlock, globalSize, moveMemory} {
 		if err := p.Find(); err != nil {

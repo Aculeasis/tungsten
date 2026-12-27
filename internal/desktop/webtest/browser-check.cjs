@@ -401,11 +401,19 @@ async function checkUpdateUI(page,language,scale) {
             }
             await page.setViewportSize(viewport);
             const first=page.locator(".rule-list").first();
-            await first.getByText("draft.exe").dblclick();
             const input=page.locator('.field-row input[placeholder="app.exe"]').first();
+            const addRule=page.locator(".rule-tools + .field-row button").first();
+            assert.ok(await addRule.isDisabled());
+            await input.fill("   ");
+            assert.ok(await addRule.isDisabled());
+            await first.getByText("draft.exe").dblclick();
             assert.equal(await input.inputValue(),"draft.exe");
-            assert.ok(await input.evaluate(el=>document.activeElement===el));
+            assert.ok(await addRule.isEnabled());
+            assert.equal(await first.locator("button").count(),0);
+            assert.ok(await input.evaluate(el=>document.activeElement===el && el.selectionStart===0 && el.selectionEnd===el.value.length));
             await input.press("Enter");
+            assert.ok(await addRule.isDisabled());
+            assert.deepEqual(await first.locator("button").allTextContents(),["draft.exe"]);
             const picker=page.getByRole("button",{name:language==="ru"?"Процессы":"Processes",exact:true}).first();
             await picker.click();
             const dialog=page.locator(".process-dialog");

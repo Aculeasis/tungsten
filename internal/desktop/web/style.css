@@ -131,7 +131,7 @@ svg { display: block; flex-shrink: 0 }
 .active-count { font-size: 12px; color: var(--muted); text-align: right; }
 .split-line { display: flex; align-items: center; gap: 5px; font-size: 12px; margin: 12px 0 7px; }
 .small-button { border: 1px solid var(--line); border-radius: 4px; padding: 3px 6px; display: inline-flex; align-items: center; gap: 4px; }
-.small-button:hover, .action:hover { background: var(--line) }
+.small-button:enabled:hover, .action:hover { background: var(--line) }
 .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 18px; width: 75%; max-width: 290px; font-size: 12px; }
 .stat { min-width: 0; position: relative; }
 .stat b { display: block; font-size: 16px; font-weight: 650; overflow-wrap: anywhere; }
