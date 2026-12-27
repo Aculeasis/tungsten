@@ -1,6 +1,6 @@
 # Tungsten
 
-- **Never add backward compatibility.**
+- **Backward compatibility is allowed only with the most recently published version (stable or beta).** Do not add compatibility code for intermediate, unreleased changes.
 - **Never increase the version unless the user explicitly asks for a version increase.** Use the current project version for test builds.
 - For local testing, update `dist\Tungsten\` in place and link directly to `dist\Tungsten\Tungsten.exe`. Create ZIPs, installers or versioned output folders only on explicit request.
 - Work on Windows 11 x64 in PowerShell 7. Start with [README](README.md). Consult [architecture](docs/architecture.md) and [design decisions](docs/decisions.md) as needed.
