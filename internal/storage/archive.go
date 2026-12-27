@@ -168,6 +168,7 @@ func Unpack(b []byte) ([]model.ImportFile, *model.Settings, error) {
 				return nil, nil, errors.New("invalid Tungsten archive settings")
 			}
 			s := envelope.Settings
+			restoreNetworks(s)
 			if !model.ValidProfileList(s.AutoProfiles) {
 				return nil, nil, model.Problem("invalidArchiveProfiles")
 			}

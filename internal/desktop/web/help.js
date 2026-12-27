@@ -264,28 +264,24 @@ const fieldHelp = {
 
   // Routing and connection loss follow Tungsten's per-profile policy.
   localRules: {
-    ru: "Все четыре списка профиля заменяют глобальные, даже если они пусты. Снимите флажок, чтобы использовать глобальные правила, когда они включены.",
-    en: "All four profile lists replace the global lists, even when empty. Clear this checkbox to use global rules when enabled."
+    ru: "Все четыре списка профиля заменяют глобальные. Снимите флажок, чтобы использовать глобальные правила, когда они включены.",
+    en: "All four profile lists replace the global lists. Clear this checkbox to use global rules when enabled."
   },
   globalRules: {
     ru: "Эти списки действуют только для профилей с выключенными собственными правилами. При отключении глобальных правил списки сохраняются.",
     en: "These lists apply only to profiles with their own rules turned off. Disabling global rules keeps the lists for later use."
   },
   allowedApps: {
-    ru: "Имя программы с .exe или без него, полный путь к файлу или папка с подпапками. Пустой список подходит всем приложениям. Если указаны сети, адрес тоже должен подходить.",
-    en: "Enter a name with or without .exe, a file path or a folder with subfolders. An empty list matches all apps. Any network rules must also match."
+    ru: "Укажите имя программы с .exe или без него, путь к файлу или папку с подпапками. Пустой список подходит всем приложениям. Адрес назначения должен входить в туннелируемые сети.",
+    en: "Enter a name with or without .exe, a file path or a folder with subfolders. An empty list matches all apps. The destination must also match a tunneled network or address."
   },
   excludeApps: {
     ru: "Исключение важнее разрешения в этом профиле. Укажите имя программы, путь к файлу или папку. Другой профиль может принять этот трафик.",
     en: "An exclusion overrides an allow rule in this profile. Enter an app name, a file path or a folder. Another profile can still carry the traffic."
   },
   allowedNets: {
-    ru: "Добавляйте по одному IP-адресу или сети, например 192.0.2.0/24. Пустой список подходит всем адресам. Если указаны приложения, они тоже должны подходить.",
-    en: "Add one IP address or network at a time, for example 192.0.2.0/24. An empty list matches all destinations. Any app rules must also match."
-  },
-  wgNets: {
-    ru: "Адреса назначения из AllowedIPs для этого узла. Чтобы охватить все адреса IPv4 и IPv6, добавьте 0.0.0.0/0 и ::/0 отдельными строками.",
-    en: "This peer’s destinations (AllowedIPs). To cover all IPv4 and IPv6 destinations, add 0.0.0.0/0 and ::/0 as separate entries."
+    ru: "Укажите хотя бы одну сеть или IP-адрес в AllowedIPs. Для всех адресов IPv4 и IPv6 добавьте 0.0.0.0/0 и ::/0 отдельными строками. Правила приложений тоже должны совпасть.",
+    en: "AllowedIPs requires at least one network or IP address. For all IPv4 and IPv6 destinations, add 0.0.0.0/0 and ::/0 as separate entries. App rules must also match."
   },
   excludeNets: {
     ru: "Исключение для 192.0.2.5 выведет этот адрес из разрешённой сети 192.0.2.0/24. Другой профиль всё ещё может принять его трафик.",
@@ -384,8 +380,8 @@ const fieldHelp = {
     en: "Version 3.x can hide the packet type and vary packet sizes. Only enable these features if the server supports them."
   },
   ruleStatus: {
-    ru: "Правила определяют, какие приложения и адреса используют туннель. Собственные списки профиля целиком заменяют глобальные, даже если они пусты.",
-    en: "Rules decide which apps and destinations use the tunnel. Profile lists replace all global lists, even when empty."
+    ru: "Правила определяют, какие приложения и адреса используют туннель. Собственные списки профиля целиком заменяют глобальные.",
+    en: "Rules decide which apps and destinations use the tunnel. Profile lists replace all global lists."
   },
   applications: {
     ru: "Профиль учитывает имя программы, путь к файлу или папку. Если приложение есть в обоих списках, действует исключение.",

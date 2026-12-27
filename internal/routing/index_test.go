@@ -30,7 +30,8 @@ func TestCompiledRulesAgreeWithLinearScan(t *testing.T) {
 		}
 		return netip.AddrFrom16(ip)
 	}
-	prefixes := []netip.Prefix{any4, any6, netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("192.0.2.3/32")}
+	prefixes := []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0"),
+		netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("192.0.2.3/32")}
 	for i := range 500 {
 		ip := address(i%2 == 0)
 		p, err := ip.Prefix(rng.IntN(ip.BitLen() + 1))

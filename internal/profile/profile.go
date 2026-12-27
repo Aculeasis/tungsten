@@ -16,10 +16,24 @@ const maxSource = model.MaxProfileBytes
 
 const DefaultProxyDNS = "1.1.1.1, 1.0.0.1"
 
+type parseMode uint8
+
+const (
+	stored parseMode = iota
+	imported
+	edited
+)
+
 // ParseNew expands inline outbound settings and applies proxy DNS defaults
 // only on creation. Reading or restoring a saved profile preserves both.
 func ParseNew(name, source string) (model.Profile, error) {
-	return parse(name, source, true)
+	return parse(name, source, imported)
+}
+
+// ParseEdit never interprets removal of AllowedIPs as a request to tunnel
+// all destinations, even when editing a draft before its first save.
+func ParseEdit(name, source string) (model.Profile, error) {
+	return parse(name, source, edited)
 }
 
 // Parse imports a document or a single share link. Source is the editor's
@@ -27,10 +41,10 @@ func ParseNew(name, source string) (model.Profile, error) {
 // A nonempty Warnings list may include blocking problems. Native is empty if
 // a document cannot safely be used in Tungsten's client mode.
 func Parse(name, source string) (model.Profile, error) {
-	return parse(name, source, false)
+	return parse(name, source, stored)
 }
 
-func parse(name, source string, creating bool) (model.Profile, error) {
+func parse(name, source string, mode parseMode) (model.Profile, error) {
 	if len(source) > maxSource {
 		return model.Profile{}, errors.New("profile exceeds the size limit")
 	}
@@ -50,21 +64,27 @@ func parse(name, source string, creating bool) (model.Profile, error) {
 			continue
 		}
 		if iniHeader(line) == "Interface" {
-			return parseWG(name, source)
+			return parseWG(name, source, mode)
 		}
 		break
 	}
 	for _, prefix := range []string{"vless://", "vmess://", "trojan://", "ss://"} {
 		if len(trimmed) >= len(prefix) && strings.EqualFold(trimmed[:len(prefix)], prefix) {
+			if mode == edited {
+				return model.Profile{}, model.Problem("importLinkSeparately")
+			}
 			return parseLink(name, trimmed)
 		}
 	}
-	return parseYAML(name, source, creating)
+	return parseYAML(name, source, mode)
 }
 
 // Render updates only changed form fields in an existing document. Unknown
 // fields and comments are retained. The ID is supplied by the store.
 func Render(p model.Profile) (model.Profile, error) {
+	if len(p.Options.Rules.Nets) == 0 {
+		return model.Profile{}, model.Problem("networksRequired")
+	}
 	id := p.ID
 	if _, set := p.Fields["DNS"]; !set && id == "" && p.Source == "" && (p.Kind == "socks5" || p.Kind == "xray") {
 		p.Fields = cloneFields(p.Fields)
@@ -96,7 +116,7 @@ func Render(p model.Profile) (model.Profile, error) {
 	if err != nil {
 		return model.Profile{}, err
 	}
-	result, err := Parse(p.Name, p.Source)
+	result, err := ParseEdit(p.Name, p.Source)
 	if err != nil {
 		return model.Profile{}, err
 	}

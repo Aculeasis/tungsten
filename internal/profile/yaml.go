@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -242,7 +243,7 @@ func validXHTTPMode(mode string) bool {
 	return false
 }
 
-func parseYAML(name, source string, creating bool) (model.Profile, error) {
+func parseYAML(name, source string, mode parseMode) (model.Profile, error) {
 	doc, err := readDocument(source)
 	if err != nil {
 		return model.Profile{}, err
@@ -268,7 +269,7 @@ func parseYAML(name, source string, creating bool) (model.Profile, error) {
 	if isJSON {
 		clearFlow(doc)
 	}
-	if isJSON || (creating && expandOutboundSettings(root, outbounds)) {
+	if isJSON || (mode == imported && expandOutboundSettings(root, outbounds)) {
 		p.Source, err = encodeDocument(doc)
 		if err != nil {
 			return model.Profile{}, err
@@ -279,22 +280,34 @@ func parseYAML(name, source string, creating bool) (model.Profile, error) {
 	if err != nil {
 		return model.Profile{}, err
 	}
+	p.Options.Rules.Nets = nil
 	blocked, err := readDirectives(&p, directives)
 	if err != nil {
 		return model.Profile{}, err
 	}
-	if creating && p.Fields["DNS"] == "" {
-		_, emptyDirective := p.Fields["DNS"]
+	// In 0.1.0 a missing or empty proxy list meant all destinations. Make
+	// that choice explicit on read without appending defaults to a subnet.
+	var defaults []directive
+	if len(p.Options.Rules.Nets) == 0 {
+		if mode == edited {
+			return model.Profile{}, model.Problem("networksRequired")
+		}
+		p.Options.Rules.Nets = model.DefaultRules().Nets
+		defaults = append(defaults, directive{"AllowedIPs", joinList(p.Options.Rules.Nets)})
+	}
+	if mode == imported && p.Fields["DNS"] == "" {
 		p.Fields["DNS"] = DefaultProxyDNS
-		if emptyDirective {
-			// Replace the existing directive without requiring the outbound
-			// to be supported by the form editor.
-			p.Source, err = encodeProxy(p, doc, directives)
-			if err != nil {
-				return model.Profile{}, err
-			}
-		} else {
-			p.Source = wtPrefix + "DNS = " + DefaultProxyDNS + "\n" + p.Source
+		defaults = append(defaults, directive{"DNS", DefaultProxyDNS})
+	}
+	if len(defaults) != 0 {
+		updated, err := fillDirectives(p.Source, doc, directives, defaults)
+		// Keep a full-size legacy document readable even when its explicit
+		// header only fits after the next edit.
+		if err != nil && mode != stored {
+			return model.Profile{}, err
+		}
+		if err == nil && (mode != stored || len(updated) <= maxSource) {
+			p.Source = updated
 		}
 	}
 	if len(p.Source) > maxSource {
@@ -358,6 +371,49 @@ func parseYAML(name, source string, creating bool) (model.Profile, error) {
 		p.Native = string(data)
 	}
 	return p, nil
+}
+
+// Preserve the original YAML and other directives, including explicit
+// empty DNS and quoted application names, when migrating old networks.
+func fillDirectives(source string, doc *yaml.Node, original, defaults []directive) (string, error) {
+	newline := "\n"
+	if strings.Contains(source, "\r\n") {
+		newline = "\r\n"
+	}
+	for _, d := range defaults {
+		i := slices.IndexFunc(original, func(old directive) bool { return strings.EqualFold(old.key, d.key) })
+		if i < 0 {
+			source = wtPrefix + d.key + " = " + d.val + newline + source
+			continue
+		}
+		key := original[i].key
+		if strings.Count(source, key) == 1 {
+			at := strings.Index(source, key) + len(key)
+			end := strings.IndexAny(source[at:], "\r\n\u0085\u2028\u2029")
+			if end < 0 {
+				end = len(source) - at
+			}
+			source = source[:at] + " = " + d.val + source[at+end:]
+			continue
+		}
+		// The same text can occur inside a scalar. Rebuild the header
+		// from actual comments rather than editing the wrong occurrence.
+		body, err := encodeDocument(doc)
+		if err != nil {
+			return "", err
+		}
+		var out strings.Builder
+		for _, old := range original {
+			if !slices.ContainsFunc(defaults, func(v directive) bool { return strings.EqualFold(old.key, v.key) }) {
+				fmt.Fprintf(&out, "%s%s = %s\n", wtPrefix, old.key, old.val)
+			}
+		}
+		for _, v := range defaults {
+			fmt.Fprintf(&out, "%s%s = %s\n", wtPrefix, v.key, v.val)
+		}
+		return out.String() + body, nil
+	}
+	return source, nil
 }
 
 func safeLocalInbounds(n *yaml.Node) bool {

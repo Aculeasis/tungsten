@@ -184,7 +184,7 @@ func validateTransport(p model.Profile) error {
 	return engine.Validate(p)
 }
 
-func parseInput(p model.Profile, mode string, newProfile bool) (model.Profile, error) {
+func parseInput(p model.Profile, mode string, backup bool) (model.Profile, error) {
 	var q model.Profile
 	var e error
 	if len(p.Source) > model.MaxProfileBytes {
@@ -192,12 +192,15 @@ func parseInput(p model.Profile, mode string, newProfile bool) (model.Profile, e
 	}
 	switch mode {
 	case "text":
-		// The editor already initialized its fields. Switching a new draft
-		// to text must not reinstate DNS that the user explicitly removed.
-		if newProfile && p.Fields == nil {
-			q, e = profile.ParseNew(p.Name, p.Source)
-		} else {
+		switch {
+		case backup:
 			q, e = profile.Parse(p.Name, p.Source)
+		case p.ID == "" && p.Fields == nil:
+			q, e = profile.ParseNew(p.Name, p.Source)
+		default:
+			// A draft already has its defaults. Do not reinstate removed
+			// DNS or networks when switching modes or saving.
+			q, e = profile.ParseEdit(p.Name, p.Source)
 		}
 	case "form":
 		q, e = profile.Render(p)
@@ -216,7 +219,16 @@ func parseInput(p model.Profile, mode string, newProfile bool) (model.Profile, e
 			return q, err
 		}
 	}
-	if _, err := routing.Compile(q, model.DefaultSettings()); err != nil {
+	// Validate the rules being edited even if this profile currently
+	// inherits its routes. Old backups may contain an incomplete WG peer.
+	// Keep it available for repair, still blocked by its empty Native.
+	check := q
+	if !backup {
+		check.Options.Local = true
+	} else if q.Native == "" && (q.Kind == "wg" || q.Kind == "awg") && len(q.Options.Rules.Nets) == 0 {
+		check.Options.Local = false
+	}
+	if _, err := routing.Compile(check, model.DefaultSettings()); err != nil {
 		return q, err
 	}
 	if ts := q.Fields["ScriptExecTimeout"]; ts != "" {
@@ -228,7 +240,7 @@ func parseInput(p model.Profile, mode string, newProfile bool) (model.Profile, e
 	return q, nil
 }
 func (m *Manager) save(req model.Request) (model.Profile, error) {
-	p, e := parseInput(req.Profile, req.Mode, req.Profile.ID == "")
+	p, e := parseInput(req.Profile, req.Mode, false)
 	if e != nil {
 		return p, e
 	}

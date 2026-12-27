@@ -19,6 +19,8 @@ var errorMessages = map[string]struct{ ru, en string }{
 	"profileNameTaken":       {"Профиль этого типа с таким именем уже существует", "A profile of this type already has that name."},
 	"invalidResponse":        {"Ошибка ответа службы", "Invalid service response."},
 	"invalidSettings":        {"Недопустимые параметры приложения", "Invalid application settings."},
+	"networksRequired":       {"Укажите хотя бы один IP-адрес или сеть в AllowedIPs. Для всех адресов укажите 0.0.0.0/0 и ::/0.", "Add at least one IP address or network to AllowedIPs. For all destinations, use 0.0.0.0/0 and ::/0."},
+	"importLinkSeparately":   {"В ссылке нет правил туннелирования. Импортируйте её как новый профиль через «Из буфера обмена».", "A share link has no split tunneling rules. Import it as a new profile using From clipboard."},
 	"settingsChanged":        {"Настройки уже изменились. Проверьте текущие значения и повторите попытку.", "Settings have changed. Check the current values and try again."},
 	"invalidArchiveProfiles": {"В резервной копии неверно указан список профилей для автоподключения", "The backup has an invalid list of profiles for automatic connection."},
 	"importLimit":            {"Выберите до 1000 файлов общим размером до 16 МБ. Размер одного профиля — до 256 КБ.", "Choose up to 1,000 files totaling at most 16 MB. Each profile can be up to 256 KB."},

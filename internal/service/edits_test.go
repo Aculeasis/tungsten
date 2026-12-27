@@ -137,7 +137,7 @@ func TestReconnectKeepsGuard(t *testing.T) {
 		return open(ctx, p)
 	}
 	edit := profileReq(1)
-	edit.Profile.ID, edit.Profile.Revision = p.ID, p.Revision
+	edit.Profile = p
 	edit.Reconnect = true
 	must(t, m, edit)
 	if r := appRoute(m, "app1"); r.Block || r.Profile != p.ID || r.Dial == nil || m.capture != guard {

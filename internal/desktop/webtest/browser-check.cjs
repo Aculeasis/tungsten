@@ -20,7 +20,7 @@ const installMock=mode => {
   },bypassLan:"inherit",onFailure:"inherit"});
   const settings={language:"ru",theme:"dark",startup:"off",autoProfiles:[],launch:false,minimized:false,connectOnLaunch:false,
     closeToTray:true,confirmExit:true,disconnectOnExit:false,confirmDisconnect:false,confirmReconnect:false,confirmDelete:false,
-    notifications:true,encryption:false,bypassLan:false,global:false,rules:{apps:[],excludeApps:[],nets:[],excludeNets:[]},logLevel:"info",logLimit:1000,onFailure:"direct",
+    notifications:true,encryption:false,bypassLan:false,global:false,rules:{apps:[],excludeApps:[],nets:["0.0.0.0/0","::/0"],excludeNets:[]},logLevel:"info",logLimit:1000,onFailure:"direct",
     panelCheckSeconds:30,statsCheckSeconds:5,disableProxyChecks:false};
   const profiles=[
     {id:"one",name:"Дом",kind:"awg",state:"connected",active:true,quality:"handshake",rttMs:57.25,rttAt:1700000000,lossPercent:0.001,lossCount:1,sampleCount:100000,recentCount:1,recentTotal:100000,endpoint:"192.0.2.1:51820",since:Math.floor(Date.now()/1000)-1234,tx:1240000,rx:5120000,txRate:23000,rxRate:51000,local:true,split:true},
@@ -362,6 +362,17 @@ async function checkUpdateUI(page,language,scale) {
             await page.locator('label[data-help="DNS"]').hover();
             await checkHelp("DNS",language==="ru"?/порт 53.*Общие запросы Windows/:/port 53.*Shared Windows queries/);
             await page.screenshot({path:path.join(out,`dns-${language}-${scale}.png`)});
+            await page.locator(".subtabs button").nth(2).click();
+            const networks=page.locator(".rule-list").nth(2).locator("button");
+            assert.deepEqual(await networks.allTextContents(),["0.0.0.0/0","::/0"]);
+            await networks.first().press("F2");
+            const address=page.locator('input[aria-describedby="help-allowedNets"]');
+            assert.ok(await address.evaluate(el=>el===document.activeElement && el.selectionEnd===el.value.length));
+            await address.press("Escape");
+            await page.locator('h2 [data-help="allowedNets"]').hover();
+            await checkHelp("allowedNets",/0\.0\.0\.0\/0.*::\/0/);
+            await page.screenshot({path:path.join(out,`networks-${language}-${scale}.png`)});
+            assert.ok(await page.locator("#editor-save").evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight));
             await page.evaluate(()=>window.wtEvent("open",{section:"advanced"}));
             await page.locator('[data-help="hideExternalIP"]').hover();
             await checkHelp("hideExternalIP",language==="ru"?/FreeIPAPI и резервному сервису ipify/:/FreeIPAPI and the backup service, ipify/);
@@ -401,6 +412,18 @@ async function checkUpdateUI(page,language,scale) {
             }
             await page.setViewportSize(viewport);
             const first=page.locator(".rule-list").first();
+            await networks.first().press("F2");
+            await address.fill("198.51.100.0/24");
+            const globalSwitch=page.locator(".card-body .check input").first();
+            await globalSwitch.click();
+            assert.ok(await globalSwitch.isChecked());
+            const rulesHeader=page.locator(".card-head").first();
+            await rulesHeader.click();
+            assert.equal(await rulesHeader.getAttribute("aria-expanded"),"true");
+            assert.equal(await address.inputValue(),"198.51.100.0/24");
+            assert.ok(await address.evaluate(el=>document.activeElement===el));
+            await address.press("Escape");
+            assert.deepEqual(await networks.allTextContents(),["0.0.0.0/0","::/0"]);
             const input=page.locator('.field-row input[placeholder="app.exe"]').first();
             const addRule=page.locator(".rule-tools + .field-row button").first();
             assert.ok(await addRule.isDisabled());
@@ -573,6 +596,10 @@ async function checkUpdateUI(page,language,scale) {
           const after=await input.evaluate(el=>({same:document.activeElement===el,scroll:el.closest(".scroll").scrollTop,value:el.value}));
           assert.equal(before.same,true); assert.equal(after.same,true); assert.equal(after.value,"Изменённый профиль");
           assert.equal(before.scroll,after.scroll);
+          await page.getByRole("button",{name:"Локальный интерфейс"}).click();
+          assert.match(await page.locator("#toast").textContent(),/Enter.*Esc/);
+          assert.ok(await input.evaluate(el=>document.activeElement===el));
+          await input.press("Escape");
           await page.getByRole("button",{name:"Локальный интерфейс"}).click();
           await page.screenshot({path:path.join(out,`local-${scale}.png`)});
           const mtu=page.locator('input[aria-describedby="help-MTU"]');

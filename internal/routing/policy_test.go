@@ -10,12 +10,41 @@ import (
 func testPolicy(t *testing.T, id string, r model.Rules) *Policy {
 	t.Helper()
 	p := model.Profile{ID: id, Name: id, Options: model.DefaultOptions()}
+	if r.Nets == nil {
+		r.Nets = model.DefaultRules().Nets
+	}
 	p.Options.Rules = r
 	q, e := Compile(p, model.DefaultSettings())
 	if e != nil {
 		t.Fatal(e)
 	}
 	return q
+}
+func TestRequiredNetworks(t *testing.T) {
+	p := model.Profile{ID: "test", Options: model.DefaultOptions()}
+	s := model.DefaultSettings()
+	for _, local := range []bool{false, true} {
+		p.Options.Local, s.Global = local, !local
+		for _, missing := range [][]string{nil, {}} {
+			p.Options.Rules.Nets, s.Rules.Nets = missing, missing
+			if ValidateRules(s.Rules) == nil {
+				t.Fatal("empty settings accepted")
+			}
+			if _, err := Compile(p, s); err == nil || model.UserMessage(err).Code != "networksRequired" {
+				t.Fatal("an empty list became a wildcard", err)
+			}
+		}
+	}
+	p.Options.Local, s.Global = false, false
+	q, err := Compile(p, s)
+	if err != nil || q.Restricted() {
+		t.Fatal("both rule sets disabled should leave the profile unrestricted", err)
+	}
+	for _, ip := range []string{"192.0.2.1", "2001:db8::1"} {
+		if got := Select([]Candidate{{Policy: q}}, "demo", netip.MustParseAddr(ip)); got.ID != p.ID {
+			t.Fatalf("no route for %s with rules disabled", ip)
+		}
+	}
 }
 func TestSelectionOrder(t *testing.T) {
 	any := testPolicy(t, "all", model.Rules{})
@@ -107,7 +136,7 @@ func TestInheritanceAndDNS(t *testing.T) {
 	s.Global = true
 	q, e := Compile(p, s)
 	if e != nil || q.Restricted() {
-		t.Fatal("empty local rules overruled")
+		t.Fatal("default local rules overruled")
 	}
 	p.Options.Local = false
 	q, e = Compile(p, s)

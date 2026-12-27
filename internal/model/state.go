@@ -37,7 +37,7 @@ func DefaultSettings() Settings {
 		Language: "auto", Theme: "dark", Startup: "off", AutoProfiles: []string{},
 		CloseToTray: true, ConfirmExit: true, ConfirmDelete: true, ConfirmDisconnect: true,
 		ConfirmReconnect: true, Notifications: true, LogLevel: "info", LogLimit: 1000,
-		OnFailure: "direct", PanelCheckSeconds: 30, StatsCheckSeconds: 5,
+		OnFailure: "direct", Rules: DefaultRules(), PanelCheckSeconds: 30, StatsCheckSeconds: 5,
 	}
 }
 

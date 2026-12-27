@@ -20,7 +20,11 @@ An established TCP connection cannot move to another server. Changing its route 
 
 ## Which profile wins?
 
-Each profile uses one complete set of application and network lists. Local rules are enabled by default. Even an empty local set overrides global lists, so a user can intentionally leave a profile unrestricted. Disable local rules to use enabled global rules. If both are off, the lists stay saved and inactive. LAN bypass is inherited separately.
+Each profile uses one complete set of application and network lists. Local rules are enabled by default and replace all global lists. Disable local rules to use enabled global rules. If both are off, the lists stay saved and inactive. LAN bypass is inherited separately.
+
+All four protocols and the global rules require at least one destination. The defaults are `0.0.0.0/0` for IPv4 and `::/0` for IPv6. An empty application list matches all apps. To tunnel one app to all destinations, keep both networks and add the app. To limit it to a subnet, replace the defaults with that subnet. WireGuard and AmneziaWG require routes for each peer.
+
+Tungsten reads empty proxy and global network lists from 0.1.0 as both default networks, including in backups. It preserves any nonempty list. New proxy imports without routing directives get both networks. Removing the last destination in the editor is rejected.
 
 Every nonempty allow list must match. A matching exclusion removes just that profile. Other profiles can still carry the traffic. The service prefers a combined application and network match, followed by network alone, application alone and finally the default. A `/0` prefix covers an address family without increasing the rule's priority.
 

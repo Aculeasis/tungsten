@@ -161,6 +161,14 @@ func managedFile(s string) bool {
 	return validID(strings.TrimSuffix(s[2:], ext))
 }
 
+// An empty global list in 0.1.0 matched both address families. Only apply
+// this conversion when reading saved data, never to a settings change.
+func restoreNetworks(s *model.Settings) {
+	if len(s.Rules.Nets) == 0 {
+		s.Rules.Nets = model.DefaultRules().Nets
+	}
+}
+
 func readManifest(dir string) (manifest, error) {
 	b, err := readFile(dir, indexName, maxIndexBytes)
 	if err != nil {
@@ -170,6 +178,7 @@ func readManifest(dir string) (manifest, error) {
 	if err = json.Unmarshal(b, &m); err != nil || m.Version != formatVersion {
 		return manifest{}, errors.New("invalid storage index")
 	}
+	restoreNetworks(&m.Settings)
 	if err := m.validate(); err != nil {
 		if m.Pending {
 			return manifest{}, fmt.Errorf("%w: %v", ErrRecoveryRequired, err)

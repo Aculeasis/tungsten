@@ -96,7 +96,7 @@ func TestScriptTextIsExactAndNeverNative(t *testing.T) {
 func TestUnsupportedRootDoesNotApplySettings(t *testing.T) {
 	source := "outbounds:\n  - protocol: socks\n    settings: {address: proxy.example, port: 1080}\ntungsten:\n  options:\n    onFailure: block\n    rules:\n      apps: [demo.exe]\n"
 	p, err := Parse("Test", source)
-	if err != nil || p.Native != "" || len(p.Warnings) == 0 || p.Source != source || p.Options.OnFailure != "inherit" || len(p.Options.Rules.Apps) != 0 {
+	if err != nil || p.Native != "" || len(p.Warnings) == 0 || p.Source != "#@wt:AllowedIPs = 0.0.0.0/0, ::/0\n"+source || p.Options.OnFailure != "inherit" || len(p.Options.Rules.Apps) != 0 {
 		t.Fatal("unsupported root must not configure a profile or allow activation", err)
 	}
 }
@@ -129,6 +129,24 @@ func TestNewFormProfiles(t *testing.T) {
 				q.Options.OnFailure != "fallback" || !reflect.DeepEqual(q.Options.Rules.Apps, p.Options.Rules.Apps) {
 				t.Fatal("form values did not survive rendering")
 			}
+			if !reflect.DeepEqual(q.Options.Rules.Nets, []string{"0.0.0.0/0", "::/0"}) ||
+				strings.Count(q.Source, "AllowedIPs = 0.0.0.0/0, ::/0") != 1 {
+				t.Fatal("new form does not cover both address families explicitly")
+			}
+			empty := q
+			empty.Options.Rules.Nets = nil
+			if _, err := Render(empty); err == nil || model.UserMessage(err).Code != "networksRequired" {
+				t.Fatal("removed networks accepted in form", err)
+			}
+			for line := range strings.SplitSeq(q.Source, "\n") {
+				if strings.Contains(line, "AllowedIPs = ") {
+					for _, replacement := range []string{"", strings.TrimSuffix(line, "0.0.0.0/0, ::/0")} {
+						if _, err := ParseEdit(p.Name, strings.Replace(q.Source, line, replacement, 1)); err == nil || model.UserMessage(err).Code != "networksRequired" {
+							t.Fatal("removed networks accepted in text mode", err)
+						}
+					}
+				}
+			}
 			for _, line := range []string{"#@wt:OnFailure = fallback", "#@wt:LocalRules = false", "#@wt:BypassLanTraffic = true", "#@wt:AllowedApps = example.exe"} {
 				if strings.Count(q.Source, line) != 1 || strings.Contains(q.Native, wtPrefix) || strings.Contains(q.Source, "tungsten:") {
 					t.Fatal("wrong client directive", line)
@@ -159,6 +177,88 @@ func TestNewFormProfiles(t *testing.T) {
 				t.Fatal("failed to restore inheritance", err)
 			}
 		})
+	}
+}
+
+func TestProxyDestinationDefaults(t *testing.T) {
+	const body = "# keep\r\n#@wt:AllowedApps = demo.exe\r\n#@wt:DisallowedIPs = 192.0.2.1\r\noutbounds:\r\n  - protocol: socks\r\n    settings: {address: proxy.example, port: 1080}\r\n"
+	for _, kind := range []string{"socks5", "xray"} {
+		for _, directive := range []string{"", "#@wt:AllowedIPs = \r\n", "#@wt:AllowedIPs = 2001:db8::/32\r\n"} {
+			source := "#@wt:Kind = " + kind + "\r\n" + directive + body
+			p, err := Parse("Example", source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"0.0.0.0/0", "::/0"}
+			if strings.Contains(directive, "2001:") {
+				want = []string{"2001:db8::/32"}
+				if p.Source != source {
+					t.Fatal("changed a restricted profile")
+				}
+			} else if directive == "" && p.Source != "#@wt:AllowedIPs = 0.0.0.0/0, ::/0\r\n"+source {
+				t.Fatal("unexpected changes to original YAML")
+			}
+			if !reflect.DeepEqual(p.Options.Rules.Nets, want) || p.Fields["DNS"] != "" || p.Kind != kind ||
+				!reflect.DeepEqual(p.Options.Rules.Apps, []string{"demo.exe"}) || !reflect.DeepEqual(p.Options.Rules.ExcludeNets, []string{"192.0.2.1"}) ||
+				!strings.Contains(p.Source, "# keep") || strings.Count(p.Source, "AllowedIPs") != 1 || strings.Contains(p.Native, "AllowedIPs") {
+				t.Fatal("migration lost options, changed DNS or duplicated a directive")
+			}
+			q, err := ParseEdit(p.Name, p.Source)
+			if err != nil || q.Source != p.Source || q.Native != p.Native || !reflect.DeepEqual(q.Options, p.Options) {
+				t.Fatal("migrated document did not round-trip", err)
+			}
+		}
+	}
+	for _, source := range []string{body, `{"outbounds":[{"protocol":"socks","settings":{"address":"proxy.example","port":1080}}]}`,
+		"trojan://synthetic@proxy.example:443"} {
+		p, err := ParseNew("Example", source)
+		if err != nil || !reflect.DeepEqual(p.Options.Rules.Nets, model.DefaultRules().Nets) ||
+			strings.Count(p.Source, "#@wt:AllowedIPs = 0.0.0.0/0, ::/0") != 1 {
+			t.Fatal("missing proxy import defaults", err)
+		}
+	}
+	large := body + "#" + strings.Repeat("x", maxSource-len(body)-1)
+	if p, err := Parse("Example", large); err != nil || p.Source != large || !reflect.DeepEqual(p.Options.Rules.Nets, model.DefaultRules().Nets) {
+		t.Fatal("a full legacy document became unreadable", err)
+	}
+}
+
+func TestEmptyProxyDirectivePreservesOtherComments(t *testing.T) {
+	const header = "#@wt:LocalRules = true\n#@wt:DNS =\n#@wt:AllowedApps = [\"Demo\\u2028App.exe\"]\n"
+	const body = "outbounds:\n  - protocol: socks\n    settings: {address: proxy.example, port: 1080} # keep\n"
+	for _, text := range []string{"", "    tag: |\n      #@wt:AllowedIPs =\n"} {
+		src := header + "#@wt:AllowedIPs =\n" + body + text
+		p, err := Parse("Old", src)
+		if err != nil || text == "" && !strings.HasPrefix(p.Source, header) || !strings.Contains(p.Source, "# keep") ||
+			!strings.Contains(p.Source, "#@wt:LocalRules = true") || !strings.Contains(p.Source, "#@wt:DNS =") ||
+			!reflect.DeepEqual(p.Options.Rules.Apps, []string{"Demo\u2028App.exe"}) || !reflect.DeepEqual(p.Options.Rules.Nets, model.DefaultRules().Nets) {
+			t.Fatal("migration lost explicit options or modified a quoted value", err)
+		}
+		q, err := ParseEdit("Old", p.Source)
+		if err != nil || p.Native != q.Native || !reflect.DeepEqual(p.Options, q.Options) {
+			t.Fatal("migration changed scalar contents", err)
+		}
+		imported, err := ParseNew("File", src)
+		if err != nil || imported.Fields["DNS"] != DefaultProxyDNS || !reflect.DeepEqual(imported.Options, p.Options) {
+			t.Fatal("old standalone export was not imported", err)
+		}
+	}
+}
+
+func TestMissingWGPeerRoutesNeverBecomeDefaults(t *testing.T) {
+	for _, src := range []string{
+		strings.Replace(wgFixture(), "AllowedIPs = 192.0.2.0/24", "", 1),
+		wgFixture() + "[Peer]\nPublicKey = " + testKey(3) + "\nEndpoint = vpn.example:51821\n",
+	} {
+		p, err := Parse("Old", src)
+		if err != nil || p.Native != "" || p.Source != src || strings.Contains(p.Source, "0.0.0.0/0") {
+			t.Fatal("incomplete stored WG document must stay available for repair", err)
+		}
+		for _, parse := range []func(string, string) (model.Profile, error){ParseNew, ParseEdit} {
+			if _, err := parse("Example", src); err == nil || model.UserMessage(err).Code != "networksRequired" {
+				t.Fatal("missing route for peer accepted", err)
+			}
+		}
 	}
 }
 

@@ -42,11 +42,11 @@ func TestConflictMessages(t *testing.T) {
 		rules        model.Rules
 		port, ru, en string
 	}{
-		{model.Rules{Apps: []string{"demo.exe"}}, "", "одно приложение: demo", "both route traffic for “demo”."},
+		{model.Rules{Apps: []string{"demo.exe"}, Nets: model.DefaultRules().Nets}, "", "одно приложение: demo", "both route traffic for “demo”."},
 		{model.Rules{Nets: []string{"192.0.2.0/24"}}, "", "одна сеть: 192.0.2.0/24", "both route traffic to 192.0.2.0/24."},
 		{model.Rules{Apps: []string{"demo"}, Nets: []string{"192.0.2.0/24"}}, "", "совпадают приложение и сеть: demo, 192.0.2.0/24", "both route traffic for “demo” to 192.0.2.0/24."},
-		{model.Rules{}, "", "два маршрута по умолчанию", "both define a default route."},
-		{model.Rules{}, "51820", "совпадает UDP-порт ListenPort 51820", "both listen on UDP port 51820."},
+		{model.DefaultRules(), "", "два маршрута по умолчанию", "both define a default route."},
+		{model.DefaultRules(), "51820", "совпадает UDP-порт ListenPort 51820", "both listen on UDP port 51820."},
 	} {
 		var policies []*routing.Policy
 		for _, kind := range []string{"wg", "awg"} {

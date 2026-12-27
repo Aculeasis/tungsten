@@ -232,8 +232,8 @@ func TestImportedVerificationSettings(t *testing.T) {
 func TestExpandSettingsOnImportOnly(t *testing.T) {
 	const source = "# example\n#@wt:Kind = xray\n#@wt:OnFailure = block\noutbounds:\n  - protocol: socks\n    settings: {address: proxy.example, port: 1080} # retained\n"
 	read, err := Parse("Example", source)
-	if err != nil || read.Source != source {
-		t.Fatal("reading changed source", err)
+	if err != nil || read.Source != "#@wt:AllowedIPs = 0.0.0.0/0, ::/0\n"+source {
+		t.Fatal("reading changed the original body", err)
 	}
 	p, err := ParseNew("Example", source)
 	if err != nil || strings.Contains(p.Source, "settings: {") || !strings.Contains(p.Source, "# retained") || p.Native != read.Native {

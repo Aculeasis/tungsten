@@ -85,6 +85,10 @@
       remote:"Удалённый сервер", local:"Локальный интерфейс", dpi:"Защита DPI", connection:"Подключение",
       ruleStatus:"Состояние", applications:"Приложения", networks:"Сети", exceptionsOnly:"Исключения",
       allowedApps:"Туннелируемые приложения", excludeApps:"Нетуннелируемые приложения", allowedNets:"Туннелируемые сети и адреса", excludeNets:"Исключённые сети и адреса",
+      networksRequired:"Нужна хотя бы одна сеть или IP-адрес. Чтобы заменить запись, дважды щёлкните по ней или нажмите F2.",
+      pendingRule:"Нажмите Enter, чтобы применить правку правила, или Esc, чтобы отменить её.",
+      duplicateRule:"Такое правило уже есть в списке. Измените значение или нажмите Esc.",
+      editingRule:"Запись редактируется",
       localRules:"Использовать правила профиля", globalRules:"Глобальные правила", bypass:"Обход локальной сети", inherit:"По умолчанию", on:"Включено", disabled:"Выключено",
       failure:"При обрыве связи", block:"Блокировать (Kill Switch)", fallback:"Выбрать другой профиль", direct:"Напрямую", scripts:"Скрипты",
       add:"Добавить", folder:"Папка", file:"Файл", processes:"Процессы", up:"Выше", down:"Ниже", show:"Показать", hide:"Скрыть", generate:"Создать ключ",
@@ -167,6 +171,10 @@
       remote:"Remote server", local:"Local interface", dpi:"DPI protection", connection:"Connection",
       ruleStatus:"Status", applications:"Applications", networks:"Networks", exceptionsOnly:"Excluded",
       allowedApps:"Tunneled applications", excludeApps:"Non-tunneled applications", allowedNets:"Tunneled networks and addresses", excludeNets:"Excluded networks and addresses",
+      networksRequired:"At least one network or IP address is required. Double-click an entry or press F2 to replace it.",
+      pendingRule:"Press Enter to apply the rule change or Esc to cancel it.",
+      duplicateRule:"This rule is already on the list. Change the value or press Esc.",
+      editingRule:"Editing an entry",
       localRules:"Use profile rules", globalRules:"Global rules", bypass:"Bypass local network", inherit:"Default", on:"Enabled", disabled:"Disabled",
       failure:"On connection loss", block:"Block (Kill Switch)", fallback:"Select another profile", direct:"Direct", scripts:"Scripts",
       add:"Add", folder:"Folder", file:"File", processes:"Processes", up:"Move up", down:"Move down", show:"Show", hide:"Hide", generate:"Generate key",
@@ -734,6 +742,10 @@
     const active=document.activeElement;
     if (active?.type==="number" && active.closest(".proxy-checks")) active.blur();
     if (savingEditor || switchingEditor) return false;
+    if ($(".pending-rule")) {
+      if (restore) await call("window",{action:"show"});
+      if (!rulesReady()) return false;
+    }
     if (!editor || JSON.stringify(editor) === baseline) return true;
     // A hidden picker on its own must never bring Preferences back on quit.
     // Restore only for unsaved edits and leave any pending dialog intact.
@@ -1224,7 +1236,7 @@
     replace(content,drop);
   }
 
-  const defaultOptions = () => ({local:true, rules:{apps:[],excludeApps:[],nets:[],excludeNets:[]},bypassLan:"inherit",onFailure:"inherit"});
+  const defaultOptions = () => ({local:true, rules:{apps:[],excludeApps:[],nets:["0.0.0.0/0","::/0"],excludeNets:[]},bypassLan:"inherit",onFailure:"inherit"});
   function createSocks() {
     const names=new Set(profiles().filter(p => p.kind==="socks5").map(p => p.name.toLowerCase()));
     let name="SOCKS5";
@@ -1254,13 +1266,14 @@
     }
     editorMode=mode;
     if (mode === "text") {
+      const nets=editor.options.rules.nets.join(", ");
       if (["wg","awg"].includes(editor.kind)) {
         editor.source="[Interface]\nPrivateKey = \nAddress = \nDNS = \n" +
           (editor.kind === "awg" ? "Jc = \nJmin = \nJmax = \n" : "") +
-          "\n[Peer]\nPublicKey = \nEndpoint = \nAllowedIPs = 0.0.0.0/0, ::/0\n";
+          "\n[Peer]\nPublicKey = \nEndpoint = \nAllowedIPs = "+nets+"\n";
       } else {
         const protocol=editor.kind === "socks5" ? "socks" : "vless";
-        editor.source="#@wt:Kind = "+editor.kind+"\n#@wt:DNS = "+editor.fields.DNS+"\noutbounds:\n  - protocol: "+protocol+"\n    settings:\n      address: \"\"\n      port: "+editor.fields.Port+
+        editor.source="#@wt:Kind = "+editor.kind+"\n#@wt:AllowedIPs = "+nets+"\n#@wt:DNS = "+editor.fields.DNS+"\noutbounds:\n  - protocol: "+protocol+"\n    settings:\n      address: \"\"\n      port: "+editor.fields.Port+
           (protocol === "vless" ? "\n      id: \"\"\n      encryption: none" : "")+"\n";
       }
     }
@@ -1356,10 +1369,10 @@
     else if (editor.kind === "xray") tabs.push(["advancedFields","advanced"]);
     if (!tabs.some(([k]) => k === editTab)) editTab="remote";
     const sub=node("div",{class:"subtabs"},tabs.map(([key,ico]) =>
-      node("button",{type:"button",class:editTab === key ? "active" : "",on:{click:() => {editTab=key; drawEditor(content);}}},icon(ico,19),t(key))));
+      node("button",{type:"button",class:editTab === key ? "active" : "",on:{click:() => {if (rulesReady()) {editTab=key; drawEditor(content);}}}},icon(ico,19),t(key))));
     const body=node("div",{class:"scroll"});
     if (editTab === "split") body.append(ruleEditor(editor.options.rules, markEditor, editor.options.local,
-      enabled => {editor.options.local=enabled; drawEditor(content);}, "localRules",true),
+      enabled => {editor.options.local=enabled; drawEditor(content);}, "localRules"),
       failureField(), bypassField());
     else if (editTab === "remote") body.append(...remoteFields());
     else if (editTab === "local") body.append(...localFields(),...scriptFields());
@@ -1737,39 +1750,63 @@
     load();
     return await result ? value() : null;
   }
-  function ruleEditor(rules,change,enabled,setEnabled,label,profileMode=false) {
+  function rulesReady(root) {
+    const pending=$(".pending-rule",root);
+    if (!pending) return true;
+    pending.focus(); toast(t("pendingRule")); return false;
+  }
+  function ruleEditor(rules,change,enabled,setEnabled,label) {
     const root=node("div",{});
-    root.append(check(label,enabled,setEnabled));
+    const toggle=check(label,enabled,value=>{
+      if (rulesReady()) setEnabled(value);
+      else toggle.querySelector("input").checked=enabled;
+    });
+    root.append(toggle);
     if (!enabled) return root;
     const specs=[["apps","allowedApps"],["excludeApps","excludeApps"],["nets","allowedNets"],["excludeNets","excludeNets"]];
     for (const [key,labelKey] of specs) {
-      // Reading a nullable list must not change the draft merely by opening a tab.
-      const values=rules[key] || [];
+      // Move a row to the input visually. Keep the saved list intact until
+      // confirmation, including while global settings auto-save other edits.
+      const values=[...(rules[key] || [])];
       const list=node("div",{class:"rule-list",tabindex:-1,"aria-label":t(labelKey)});
       const title=sectionHeader(labelKey);
-      const topic=key === "nets" && profileMode && ["wg","awg"].includes(editor.kind) ? "wgNets" : labelKey;
+      const required=key==="nets";
       const entry=node("input",{"aria-label":t(labelKey),placeholder:key.toLowerCase().includes("apps") ? "app.exe" : "192.0.2.0/24",autocomplete:"off"});
-      help.describe(topic,title.querySelector("span"),entry);
+      help.describe(labelKey,title.querySelector("span"),entry);
       const addButton=iconButton("plus","add",() => add(entry.value),"small-button",true);
-      const updateAdd=() => {addButton.disabled=!entry.value.trim();};
+      let index=-1, editing=null;
+      const updateAdd=() => {
+        addButton.disabled=!entry.value.trim();
+        entry.classList.toggle("pending-rule",entry.value.trim()!==(editing?.value ?? ""));
+      };
       const setEntry=value => {entry.value=value; updateAdd();};
       entry.addEventListener("input",updateAdd);
-      let index=-1, editing=null;
+      const publish=() => {
+        const next=values.slice();
+        if (editing) next.splice(editing.index,0,editing.value);
+        rules[key]=next;
+        change(key);
+      };
       const edit=i => {
         if (i<0 || i>=values.length) return;
-        const [value]=values.splice(i,1);
-        editing={index:i,value};
+        if (entry.matches(".pending-rule")) {entry.focus(); toast(t("pendingRule")); return;}
+        if (editing) {
+          values.splice(editing.index,0,editing.value);
+          if (i>=editing.index) i++;
+        }
+        editing={index:i,value:values.splice(i,1)[0]};
         index=-1;
-        change(key); redraw();
-        setEntry(value);
+        redraw();
+        setEntry(editing.value);
         entry.focus(); entry.select();
       };
       const remove=i => {
         if (i<0 || i>=values.length) return;
+        if (required && !editing && values.length===1) {toast(t("networksRequired")); return;}
         values.splice(i,1);
         if (editing && editing.index>i) editing.index--;
         index=Math.min(i,values.length-1);
-        change(key); redraw();
+        publish(); redraw();
         const target=index<0 ? list : list.children[index];
         target.focus({preventScroll:true});
         target.scrollIntoView({block:"nearest"});
@@ -1787,27 +1824,31 @@
               if (e.key==="Delete") {e.preventDefault(); remove(i);}
               if (e.key==="F2") {e.preventDefault(); edit(i);}
             }
-          }},v)) : node("span",{class:"dim",text:t("noFilters")}));
+          }},v)) : node("span",{class:"dim",text:t(editing ? "editingRule" : "noFilters")}));
       };
       const add=v => {
         v=String(v || "").trim();
-        if (!v || values.includes(v)) return;
+        if (!v) return;
+        const unchanged=editing && v===editing.value;
+        if (!unchanged && values.includes(v)) {
+          toast(t("duplicateRule")); entry.focus(); return;
+        }
         if (editing) {
           index=editing.index;
           values.splice(index,0,v);
           editing=null;
         } else values.push(v);
-        rules[key]=values;
         setEntry("");
-        change(key); redraw();
+        if (!unchanged) publish();
+        redraw();
       };
       entry.addEventListener("keydown",e => {
         if (e.key === "Enter") {e.preventDefault(); add(entry.value);}
-        if (e.key === "Escape" && editing) {e.preventDefault(); add(editing.value);}
+        if (e.key === "Escape") {e.preventDefault(); if (editing) add(editing.value); else setEntry("");}
       });
       const move=delta => {
         const n=index+delta; if (index<0 || n<0 || n>=values.length) return;
-        [values[index],values[n]]=[values[n],values[index]]; index=n; change(key); redraw();
+        [values[index],values[n]]=[values[n],values[index]]; index=n; publish(); redraw();
       };
       const pick=async kind => {const result=await call("pick",{kind}); if (result && entry.isConnected) add(result);};
       const pickProcesses=async () => {
@@ -1837,7 +1878,7 @@
     return result;
   }
   async function switchEditor() {
-    if (switchingEditor || savingEditor || !editor) return;
+    if (switchingEditor || savingEditor || !editor || !rulesReady()) return;
     const owner=editor, stamp=JSON.stringify(editor), clean=stamp===baseline;
     switchingEditor=true;
     try {
@@ -1849,7 +1890,7 @@
     } finally {switchingEditor=false;}
   }
   async function saveEditor() {
-    if (!editor || savingEditor || switchingEditor) return false;
+    if (!editor || savingEditor || switchingEditor || !rulesReady()) return false;
     savingEditor=true;
     const content=$("#profile-content");
     if (content) content.inert=true;
@@ -2094,6 +2135,7 @@
   function fold(label,ico,body,open=true) {
     const panel=node("div",{class:"card-body",hidden:!open},body);
     const toggle=node("button",{type:"button",class:"card-head","aria-expanded":String(open),on:{click:() => {
+      if (!panel.hidden && !rulesReady(panel)) return;
       panel.hidden=!panel.hidden; toggle.setAttribute("aria-expanded",String(!panel.hidden));
     }}},icon(ico,24),node("span",{class:"grow"},node("strong",{text:t(label)})),icon("down",16));
     return node("section",{class:"card"},toggle,panel);
@@ -2145,13 +2187,13 @@
     } else if (page === "network") {
       content.append(node("h1",{text:t("network")}),
         fold("globalRules","split",ruleEditor(settingsDraft.rules ||= defaultOptions().rules,
-          key => queueSetting("rules."+key),!!settingsDraft.global,v => changeSetting("global",v),"globalRules",false)),
+          key => queueSetting("rules."+key),!!settingsDraft.global,v => {
+            changeSetting("global",v);
+            drawSettings(true);
+          },"globalRules")),
         fold("bypass","network",settingCheck("bypassLan","bypass")),
         fold("failure","shield",settingSelect("onFailure","globalFailure",failureChoices)),
         fold("connectionStats","globe",proxyCheckSettings()));
-      // The global switch controls the complete set of lists.
-      const control=content.querySelector(".card-body .check input");
-      control?.addEventListener("change",() => drawSettings(true));
     } else if (page === "security") {
       content.append(node("h1",{text:t("security")}),fold("encryption","shield",[
         note("encryptionInfo","warn"),check("encryption",!!settingsDraft.encryption,run(async value => {

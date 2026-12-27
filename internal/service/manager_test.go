@@ -361,7 +361,7 @@ func TestCommandsTrustAndBackup(t *testing.T) {
 	if _, e = second.Call(model.Request{Method: "start", ID: result.IDs[0]}, false); e == nil {
 		t.Fatal("offline start")
 	}
-	req.Profile.ID, req.Profile.Revision = p.ID, p.Revision
+	req.Profile = p
 	req.Profile.Source = strings.Replace(req.Profile.Source, "command-one", "command-two", 1)
 	changed := must(t, m, req).(model.Profile)
 	if m.approved(changed) {

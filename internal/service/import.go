@@ -99,9 +99,10 @@ func (m *Manager) importProfiles(req model.Request) (any, error) {
 		}
 		// Backups contain saved documents, even when the user declines
 		// to restore application settings. Don't reapply creation defaults.
-		p, err := parseInput(model.Profile{Name: name, Source: string(item.Data)}, "text", !item.backup)
+		p, err := parseInput(model.Profile{Name: name, Source: string(item.Data)}, "text", item.backup)
 		if err != nil {
-			result.add(model.ImportMessage{Label: "№" + strconv.Itoa(pos+1), Text: err.Error()})
+			problem := model.UserMessage(err)
+			result.add(model.ImportMessage{Label: "№" + strconv.Itoa(pos+1), Code: problem.Code, Text: problem.Text})
 			continue
 		}
 		if item.backup && !strings.HasPrefix(item.Name, "profiles/"+p.Kind+"/") {

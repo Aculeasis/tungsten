@@ -24,12 +24,16 @@ func ProfileKindLabel(kind string) string {
 	}
 }
 
-// Rules select processes and destinations. An empty positive list is unrestricted.
+// Rules select processes and destinations. Apps is optional. Nets is required.
 type Rules struct {
 	Apps        []string `json:"apps"`
 	ExcludeApps []string `json:"excludeApps"`
 	Nets        []string `json:"nets"`
 	ExcludeNets []string `json:"excludeNets"`
+}
+
+func DefaultRules() Rules {
+	return Rules{Nets: []string{"0.0.0.0/0", "::/0"}}
 }
 
 type Options struct {
@@ -40,7 +44,7 @@ type Options struct {
 }
 
 func DefaultOptions() Options {
-	return Options{Local: true, BypassLAN: "inherit", OnFailure: "inherit"}
+	return Options{Local: true, Rules: DefaultRules(), BypassLAN: "inherit", OnFailure: "inherit"}
 }
 
 // Profile contains secrets. Keep it out of state snapshots and diagnostics.

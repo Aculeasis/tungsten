@@ -146,9 +146,11 @@ func readINI(source string) (*iniDocument, error) {
 	return doc, nil
 }
 
-func parseWG(name, source string) (model.Profile, error) {
+func parseWG(name, source string, mode parseMode) (model.Profile, error) {
 	p := newProfile(name)
 	p.Kind, p.Source = "wg", source
+	// Peer routes are authoritative, including for multi-peer documents.
+	p.Options.Rules.Nets = nil
 	doc, err := readINI(source)
 	if err != nil {
 		return model.Profile{}, err
@@ -292,6 +294,9 @@ func parseWG(name, source string) (model.Profile, error) {
 		}
 	}
 	if peers == 0 || len(peerNetworks) != peers {
+		if mode != stored {
+			return model.Profile{}, model.Problem("networksRequired")
+		}
 		blocked = true
 		warning(&p, "Every peer must have AllowedIPs configured")
 	}
@@ -489,9 +494,6 @@ func renderWG(p, old model.Profile) (string, error) {
 		prefix := wtPrefix
 		if d.key == "AllowedIPs" {
 			prefix = ""
-			if p.Source == "" && d.val == "" {
-				d.val = "0.0.0.0/0, ::/0"
-			}
 		}
 		updates = append(updates, iniEdit{optionSection(d.key), d.key, prefix, d.val})
 	}

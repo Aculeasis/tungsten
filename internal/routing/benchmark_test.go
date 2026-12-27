@@ -10,11 +10,11 @@ import (
 func BenchmarkFiveProfiles(b *testing.B) {
 	var cs []Candidate
 	for i, r := range []model.Rules{
-		{Apps: []string{"chrome"}},
-		{Apps: []string{"demo.exe", "firefox"}},
+		{Apps: []string{"chrome"}, Nets: model.DefaultRules().Nets},
+		{Apps: []string{"demo.exe", "firefox"}, Nets: model.DefaultRules().Nets},
 		{Nets: []string{"192.0.2.0/24", "2001:db8::/32"}},
 		{Apps: []string{"chrome"}, Nets: []string{"10.0.0.0/8"}},
-		{},
+		model.DefaultRules(),
 	} {
 		p := model.Profile{ID: string(rune('a' + i)), Options: model.DefaultOptions()}
 		p.Options.Rules = r
@@ -40,7 +40,7 @@ func BenchmarkLargeRules(b *testing.B) {
 		app, addr string
 	}{
 		{name: "nets", app: "example", addr: "10.15.255.1"},
-		{name: "apps", app: `c:\program files\tool511\test.exe`, addr: "203.0.113.1"},
+		{name: "apps", rules: model.DefaultRules(), app: `c:\program files\tool511\test.exe`, addr: "203.0.113.1"},
 	}
 	for i := range 4096 {
 		tests[0].rules.Nets = append(tests[0].rules.Nets, fmt.Sprintf("10.%d.%d.0/24", i/256, i%256))

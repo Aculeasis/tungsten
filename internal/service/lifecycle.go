@@ -38,9 +38,6 @@ func (m *Manager) prepared(p model.Profile) (model.Profile, *routing.Policy, err
 		// A single client peer can follow the chosen global network list.
 		// Never redistribute multiple peers' cryptokey routing implicitly.
 		nets := routing.Effective(p, m.data.Settings).Nets
-		if len(nets) == 0 {
-			nets = []string{"0.0.0.0/0", "::/0"}
-		}
 		if !slices.Equal(nets, p.Options.Rules.Nets) {
 			if strings.Count(strings.ToLower(p.Native), "[peer]") != 1 {
 				return p, nil, errors.New("Нельзя заменить сети сразу у нескольких пиров WG")

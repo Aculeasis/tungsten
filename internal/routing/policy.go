@@ -35,7 +35,7 @@ func Effective(p model.Profile, s model.Settings) model.Rules {
 	if s.Global {
 		return s.Rules
 	}
-	return model.Rules{}
+	return model.DefaultRules()
 }
 
 func normalize(s string) string {
@@ -81,6 +81,9 @@ func nets(list []string) ([]netip.Prefix, error) {
 }
 
 func ValidateRules(r model.Rules) error {
+	if len(r.Nets) == 0 {
+		return model.Problem("networksRequired")
+	}
 	for _, l := range [][]string{r.Apps, r.ExcludeApps} {
 		if _, e := apps(l); e != nil {
 			return e
@@ -96,6 +99,9 @@ func ValidateRules(r model.Rules) error {
 
 func Compile(p model.Profile, s model.Settings) (*Policy, error) {
 	r := Effective(p, s)
+	if len(r.Nets) == 0 {
+		return nil, model.Problem("networksRequired")
+	}
 	q := &Policy{ID: p.ID, Name: model.ProfileLabel(p.Name, p.Kind), Failure: p.Options.OnFailure, bypass: s.BypassLAN}
 	if port := strings.TrimSpace(p.Fields["ListenPort"]); port != "" && (p.Kind == "awg" || p.Kind == "wg") {
 		n, err := strconv.ParseUint(port, 10, 16)
@@ -160,9 +166,6 @@ func Restricted(r model.Rules) bool {
 	if len(r.Apps)+len(r.ExcludeApps)+len(r.ExcludeNets) > 0 {
 		return true
 	}
-	if len(r.Nets) == 0 {
-		return false
-	}
 	var v4, v6 bool
 	for _, s := range r.Nets {
 		if p, e := netip.ParsePrefix(strings.TrimSpace(s)); e == nil && p.Bits() == 0 {
@@ -180,9 +183,6 @@ func Restricted(r model.Rules) bool {
 }
 
 func (q *Policy) unrestrictedNets() bool {
-	if len(q.nets) == 0 {
-		return true
-	}
 	var v4, v6 bool
 	for _, p := range q.nets {
 		if p.Bits() == 0 {
@@ -197,7 +197,7 @@ func (q *Policy) unrestrictedNets() bool {
 }
 
 // Check compares equal positive claims, even in otherwise different lists.
-// An empty allow-list represents a wildcard. An excluded claim never matches.
+// An empty app list matches all apps. An excluded claim never matches.
 func Check(list []*Policy) error {
 	if len(list) > model.MaxActive {
 		return model.Problem("profileLimit")
@@ -215,8 +215,6 @@ func Check(list []*Policy) error {
 	return nil
 }
 
-var any4 = netip.MustParsePrefix("0.0.0.0/0")
-var any6 = netip.MustParsePrefix("::/0")
 var shared = netip.MustParsePrefix("100.64.0.0/10")
 
 func conflict(a, b *Policy) error {
@@ -243,17 +241,11 @@ func conflict(a, b *Policy) error {
 	if app == "" {
 		return nil
 	}
-	claims := func(q *Policy) []netip.Prefix {
-		if len(q.nets) == 0 {
-			return []netip.Prefix{any4, any6}
-		}
-		return q.nets
-	}
 	seen := map[netip.Prefix]bool{}
-	for _, p := range claims(a) {
+	for _, p := range a.nets {
 		seen[p] = true
 	}
-	for _, p := range claims(b) {
+	for _, p := range b.nets {
 		if !seen[p] || a.excludes(p) || b.excludes(p) {
 			continue
 		}
@@ -367,18 +359,16 @@ func (q *Policy) rank(app executable, addr netip.Addr, localDNS bool) (rank, boo
 			return rank{}, false
 		}
 	}
-	as, ns := 0, 0
+	as := 0
 	if len(q.apps) > 0 {
 		as = q.included.application(q.apps, app)
 		if as == 0 {
 			return rank{}, false
 		}
 	}
-	if len(q.nets) > 0 {
-		ns = q.included.network(q.nets, addr)
-		if ns < 0 {
-			return rank{}, false
-		}
+	ns := q.included.network(q.nets, addr)
+	if ns < 0 {
+		return rank{}, false
 	}
 	class := 0
 	if as > 0 {

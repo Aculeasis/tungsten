@@ -2,14 +2,77 @@ package storage
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"path"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"tungsten/internal/model"
 	"tungsten/internal/profile"
 )
+
+func TestRestoreEmptyNetworksFrom010(t *testing.T) {
+	const old = "#@wt:AllowedApps = demo.exe\noutbounds:\n  - protocol: socks\n    settings: {address: proxy.example, port: 1080}\n"
+	for _, encrypted := range []bool{false, true} {
+		dir := t.TempDir()
+		settings := model.DefaultSettings()
+		settings.Global, settings.Encryption = true, encrypted
+		settings.Rules.Apps = []string{"global.exe"}
+		settings.Rules.Nets = nil
+		r := record{ID: NewID(), Name: "Example", File: "p-" + NewID() + ".yaml"}
+		data := []byte(old)
+		if encrypted {
+			r.File = "p-" + NewID() + ".dapi"
+			var err error
+			data, err = protect(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := writeNew(dir, r.File, data); err != nil {
+			t.Fatal(err)
+		}
+		if err := commitManifest(dir, manifest{Version: 1, Settings: settings, Selected: r.ID, Profiles: []record{r}}); err != nil {
+			t.Fatal(err)
+		}
+		d, err := Load(dir)
+		if err != nil || len(d.Profiles) != 1 || d.Selected != r.ID || d.Settings.Encryption != encrypted || !d.Settings.Global ||
+			!slices.Equal(d.Settings.Rules.Nets, model.DefaultRules().Nets) || !slices.Equal(d.Settings.Rules.Apps, settings.Rules.Apps) ||
+			!slices.Equal(d.Profiles[0].Options.Rules.Nets, model.DefaultRules().Nets) ||
+			!slices.Equal(d.Profiles[0].Options.Rules.Apps, []string{"demo.exe"}) || d.Profiles[0].Fields["DNS"] != "" {
+			t.Fatal("reading old settings or profile changed routing or identity", err)
+		}
+		if err := Save(dir, d); err != nil {
+			t.Fatal(err)
+		}
+		file := payload(t, dir)
+		if file == r.File || strings.HasSuffix(file, ".dapi") != encrypted {
+			t.Fatal("defaults did not persist with the original encryption mode")
+		}
+		again, err := Load(dir)
+		if err != nil || !reflect.DeepEqual(d, again) || strings.Count(again.Profiles[0].Source, "#@wt:AllowedIPs = ") != 1 {
+			t.Fatal("migration is not stable", err)
+		}
+		if err := Save(dir, again); err != nil || payload(t, dir) != file {
+			t.Fatal("migrated profile rewritten on every save", err)
+		}
+		metadata, err := readFile(dir, indexName, maxIndexBytes)
+		if err != nil || !strings.Contains(string(metadata), `"nets":["0.0.0.0/0","::/0"]`) {
+			t.Fatal("global destinations missing from saved index", err)
+		}
+		settings.Rules.Nets = []string{}
+		body, err := json.Marshal(archiveSettings{1, &settings})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, restored, err := Unpack(makeZip(t, map[string]string{settingsFile: string(body), "profiles/socks5/Example.yaml": old}))
+		if err != nil || restored == nil || !slices.Equal(restored.Rules.Nets, model.DefaultRules().Nets) || !slices.Equal(restored.Rules.Apps, settings.Rules.Apps) {
+			t.Fatal("backup lost global rules", err)
+		}
+	}
+}
 
 func TestPortableProfileRoundTrip(t *testing.T) {
 	key := func(b byte) string {

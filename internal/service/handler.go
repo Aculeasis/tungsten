@@ -45,7 +45,7 @@ func (m *Manager) Call(req model.Request, elevated bool) (any, error) {
 	case "updateDial":
 		return m.updateDial(req)
 	case "preview":
-		p, err := parseInput(req.Profile, req.Mode, req.Profile.ID == "")
+		p, err := parseInput(req.Profile, req.Mode, false)
 		p.Revision = req.Profile.Revision
 		return p, err
 	case "stop":

@@ -117,12 +117,12 @@ function harness(mode,kind="awg",preferences={}) {
   doc.querySelector("#overlay").hidden=true;
   const settings={language:"ru",theme:"dark",startup:"off",autoProfiles:[],closeToTray:true,confirmExit:true,
     confirmDisconnect:false,confirmDelete:false,confirmReconnect:false,notifications:true,global:false,
-    rules:{apps:[],excludeApps:[],nets:[],excludeNets:[]},logLevel:"info",logLimit:1000,onFailure:"direct",panelCheckSeconds:30,statsCheckSeconds:5,...preferences};
+    rules:{apps:[],excludeApps:[],nets:["0.0.0.0/0","::/0"],excludeNets:[]},logLevel:"info",logLimit:1000,onFailure:"direct",panelCheckSeconds:30,statsCheckSeconds:5,...preferences};
   const state={online:true,version:"0.1",selected:"one",settings,logs:[],profiles:[
     {id:"one",name:"Example",kind,state:"off",endpoint:"192.0.2.1:51820",local:true,split:true}
   ]};
   const profile={id:"one",name:"Example",kind,source:"[Interface]\n",fields:{Address:"192.0.2.2/32"},
-    options:{local:true,rules:{apps:[],excludeApps:[],nets:[],excludeNets:[]},bypassLan:"inherit",onFailure:"inherit"}};
+    options:{local:true,rules:{apps:[],excludeApps:[],nets:["0.0.0.0/0","::/0"],excludeNets:[]},bypassLan:"inherit",onFailure:"inherit"}};
   const maintenance={service:{client:"0.2.0",mode:"portable",status:"missing",action:"install"},
     updates:{channel:"stable",interval:"daily",notify:true,vpn:false,vpnProfile:"",last:0,next:0,available:"",phase:""}};
   const calls=[], intervals=[];
@@ -229,7 +229,7 @@ test("the rule add button is enabled only while its input has nonblank text",asy
   assert.ok(add.disabled);
 });
 
-test("double click moves a rule out of each profile and global list into its own input",async ()=>{
+test("double click moves each rule into its own input without changing the saved list",async ()=>{
   for (const local of [false,true]) {
     const rules={apps:["test.exe"],excludeApps:["extra.exe"],nets:["192.0.2.0/24"],excludeNets:["192.0.2.3"]};
     const h=harness("settings","wg",{global:true,rules});
@@ -253,7 +253,7 @@ test("double click moves a rule out of each profile and global list into its own
       assert.equal(list.querySelectorAll("button").length,0);
       assert.equal(input.selectionStart,0);
       assert.equal(input.selectionEnd,text.length);
-      if (local) assert.equal(h.doc.querySelector("#editor-save").disabled,false);
+      if (local) assert.equal(h.doc.querySelector("#editor-save").disabled,true);
       input.dispatch("keydown",{key:"Enter"});
       assert.equal(list.textContent,text);
       assert.equal(input.value,"");
@@ -261,6 +261,69 @@ test("double click moves a rule out of each profile and global list into its own
     }
     if (local) assert.ok(h.doc.querySelector("#editor-save").disabled);
   }
+});
+
+test("editing a required network never publishes a temporary gap or removes the last destination",async ()=>{
+  for (const local of [false,true]) {
+    const h=harness("settings","socks5",{language:"en",global:true});
+    await h.settle();
+    h.window.wtEvent("open",local ? {section:"profiles",id:"one",tab:"split"} : {section:"network"});
+    await h.settle();
+    const list=h.doc.querySelectorAll(".rule-list")[2];
+    const tools=h.doc.querySelectorAll(".rule-tools")[2].querySelectorAll("button");
+    const rows=()=>list.children.map(n=>n.textContent);
+    list.children[0].dispatch("keydown",{key:"F2"});
+    const input=h.doc.activeElement;
+    assert.equal(input.value,"0.0.0.0/0");
+    assert.deepEqual(rows(),["::/0"]);
+    list.children[0].dispatch("keydown",{key:"Delete"});
+    input.value="192.0.2.0/24"; input.dispatch("keydown",{key:"Enter"});
+    assert.deepEqual(rows(),["192.0.2.0/24"]);
+    tools[2].click();
+    list.children[0].dispatch("keydown",{key:"Delete"});
+    assert.match(h.doc.querySelector("#toast").textContent,/at least one/i);
+    list.children[0].dispatch("dblclick");
+    input.value="203.0.113.1"; input.dispatch("input");
+    assert.equal(list.querySelectorAll("button").length,0);
+    if (!local) {
+      await new Promise(resolve=>setTimeout(resolve,420)); await h.settle();
+      assert.deepEqual(h.state.settings.rules.nets,["192.0.2.0/24"]);
+    }
+    input.dispatch("keydown",{key:"Escape"});
+    assert.equal(input.value,"");
+    assert.deepEqual(rows(),["192.0.2.0/24"]);
+    list.children[0].dispatch("keydown",{key:"F2"});
+    input.value="2001:db8::/32"; input.dispatch("keydown",{key:"Enter"});
+    assert.deepEqual(rows(),["2001:db8::/32"]);
+    if (local) {
+      h.doc.querySelector("#editor-save").click(); await h.settle();
+      assert.deepEqual(h.calls.find(([m])=>m==="save")[1].profile.options.rules.nets,["2001:db8::/32"]);
+    } else {
+      await new Promise(resolve=>setTimeout(resolve,420)); await h.settle();
+      assert.deepEqual(h.state.settings.rules.nets,["2001:db8::/32"]);
+    }
+  }
+});
+
+test("a pending replacement cannot silently save or restore the original catch-all",async ()=>{
+  const h=harness("settings","xray",{language:"en"});
+  h.profile.options.rules.nets=["0.0.0.0/0","192.0.2.0/24"];
+  await h.settle();
+  h.window.wtEvent("open",{section:"profiles",id:"one",tab:"split"}); await h.settle();
+  const list=h.doc.querySelectorAll(".rule-list")[2];
+  list.children[0].dispatch("keydown",{key:"F2"});
+  const input=h.doc.activeElement;
+  input.value="192.0.2.0/24"; input.dispatch("input"); input.dispatch("keydown",{key:"Enter"});
+  assert.match(h.doc.querySelector("#toast").textContent,/already/);
+  h.doc.documentElement.dispatch("keydown",{key:"s",ctrlKey:true});
+  h.byText("Edit text").click(); await h.settle();
+  assert.equal(await h.window.wtConfirmClose(),false);
+  assert.equal(h.doc.activeElement,input);
+  assert.match(h.doc.querySelector("#toast").textContent,/Enter.*Esc/);
+  assert.ok(!h.calls.some(([m])=>m==="preview" || m==="save"));
+  input.value="198.51.100.0/24"; input.dispatch("input"); input.dispatch("keydown",{key:"Enter"});
+  h.doc.documentElement.dispatch("keydown",{key:"s",ctrlKey:true}); await h.settle();
+  assert.deepEqual(h.calls.find(([m])=>m==="save")[1].profile.options.rules.nets,["198.51.100.0/24","192.0.2.0/24"]);
 });
 
 test("folder selection adds a path to the requested list and cancellation keeps the pending edit",async ()=>{
@@ -310,7 +373,7 @@ test("split rule deletion keeps the next or last row selected, F2 focuses the in
   assert.equal(h.doc.activeElement.selectionEnd,5);
 });
 
-test("moving a rule to the input updates global settings, Escape restores it and F2 edits in place",async ()=>{
+test("moving a rule to the input keeps global settings intact until confirmation",async ()=>{
   const h=harness("settings","awg",{language:"en",global:true,rules:{apps:["a.exe","b.exe","c.exe"]}});
   await h.settle();
   h.window.wtEvent("open",{section:"network"}); await h.settle();
@@ -321,7 +384,8 @@ test("moving a rule to the input updates global settings, Escape restores it and
   assert.ok(!list.querySelector(".selected"));
   input.value="replacement.exe"; input.dispatch("input");
   await new Promise(resolve=>setTimeout(resolve,420)); await h.settle();
-  assert.deepEqual(h.state.settings.rules.apps,["a.exe","c.exe"]);
+  assert.deepEqual(h.state.settings.rules.apps,["a.exe","b.exe","c.exe"]);
+  assert.ok(!h.calls.some(([m])=>m==="settings"));
   input.dispatch("keydown",{key:"Escape"});
   assert.equal(input.value,"");
   assert.deepEqual(list.children.map(c=>c.textContent),["a.exe","b.exe","c.exe"]);
@@ -1922,6 +1986,7 @@ test("first SOCKS5 profile needs only a server, without importing or connecting"
   assert.equal(saved.mode,"form");
   assert.equal(saved.profile.kind,"socks5");
   assert.equal(saved.profile.id,"");
+  assert.deepEqual(saved.profile.options.rules.nets,["0.0.0.0/0","::/0"]);
   assert.deepEqual(saved.profile.fields,{Protocol:"socks",Port:"1080",Server:"proxy.example",DNS:"1.1.1.1, 1.0.0.1"});
   assert.ok(!h.calls.some(([m])=>m.startsWith("import") || m==="start" || m==="read"));
 });
