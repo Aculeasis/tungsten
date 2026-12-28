@@ -513,3 +513,20 @@ func TestInvalidInputDoesNotExposeSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileWarningsIdentifyLocationsWithoutQuotingInput(t *testing.T) {
+	for _, tc := range []struct {
+		source string
+		want   []*model.UserError
+	}{
+		{strings.Replace(wgFixture(), "# keep this comment", "UnknownWG = synthetic", 1),
+			[]*model.UserError{model.Problem("profileUnsupportedField", "Interface", "4")}},
+		{"#@wt:UnknownOption = synthetic\nUnknownRoot: synthetic\noutbounds: [{protocol: socks}]\n",
+			[]*model.UserError{model.Problem("profileUnknownDirective", "1"), model.Problem("profileUnknownSection", "2")}},
+	} {
+		p, err := Parse("Test", tc.source)
+		if err != nil || p.Native != "" || !reflect.DeepEqual(p.Warnings, tc.want) {
+			t.Fatal("expected only warning codes and safe location arguments")
+		}
+	}
+}

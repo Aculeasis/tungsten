@@ -23,7 +23,17 @@
     append(n,children);
     return n;
   };
-  const help = createTooltips(node, () => language);
+  let language = systemLanguage;
+  document.documentElement.lang = language;
+  const t = (key, fallback=key) => Object.hasOwn(strings[language],key) ? strings[language][key] : fallback;
+  function diagnostic({code,args=[],text}) {
+    if (!code) return text;
+    const message=t("error."+code,t(code));
+    // Arguments from imported files must stay literal, including "$&" and "%s".
+    let index=0;
+    return message.replace(/%[sd]/g, token => args[index++] ?? token);
+  }
+  const help = createTooltips(node, key => t("help."+key,""));
   const replace = (n, ...children) => {
     help.beforeReplace(n);
     n.replaceChildren();
@@ -72,189 +82,13 @@
     p.setAttribute("stroke-linecap", "round"); p.setAttribute("stroke-linejoin", "round");
     svg.append(p); return svg;
   };
-  const strings = {
-    ru: {
-      settings:"Параметры", profiles:"Профили", general:"Общие", network:"Сеть", security:"Безопасность", advanced:"Прочее", logs:"Журналы", about:"О программе",
-      off:"Не подключено", starting:"Подключение", ready:"Готов", connected:"Подключено", stopping:"Отключение", error:"Ошибка подключения",
-      selected:"Выбранный профиль", active:"Активно", split:"Раздельное туннелирование", edit:"Изменить", editText:"Изменить текст",
-      uptime:"Время работы", send:"Отправлено", receive:"Получено", totalSent:"Всего отправлено", totalReceived:"Всего получено", ping:"Задержка", loss:"Потери",
-      import:"Импортировать", log:"Журнал", noProfiles:"Нет профилей", addProfile:"Добавить профиль", connect:"Подключить", disconnect:"Отключить", close:"Закрыть", minimize:"Свернуть",
-      save:"Сохранить", cancel:"Отмена", discard:"Отбросить", yes:"Да", no:"Нет", name:"Имя", create:"Создать", rename:"Переименовать", duplicate:"Дублировать",
-      remove:"Удалить", export:"Экспорт", exportAll:"Экспорт всех", files:"Из файлов", link:"Из буфера обмена", open:"Открыть", errorTitle:"Ошибка", warning:"Предупреждение",
-      unsaved:"Есть несохранённые изменения.", discardQuestion:"Сохранить изменения перед закрытием?", deleteQuestion:"Удалить профиль?", exit:"Выход", exitQuestion:"Отключить активные подключения при выходе?",
-      remote:"Удалённый сервер", local:"Локальный интерфейс", dpi:"Защита DPI", connection:"Подключение",
-      ruleStatus:"Состояние", applications:"Приложения", networks:"Сети", exceptionsOnly:"Исключения",
-      allowedApps:"Туннелируемые приложения", excludeApps:"Нетуннелируемые приложения", allowedNets:"Туннелируемые сети и адреса", excludeNets:"Исключённые сети и адреса",
-      networksRequired:"Нужна хотя бы одна сеть или IP-адрес. Чтобы заменить запись, дважды щёлкните по ней или нажмите F2.",
-      pendingRule:"Нажмите Enter, чтобы применить правку правила, или Esc, чтобы отменить её.",
-      duplicateRule:"Такое правило уже есть в списке. Измените значение или нажмите Esc.",
-      editingRule:"Запись редактируется",
-      localRules:"Использовать правила профиля", globalRules:"Глобальные правила", bypass:"Обход локальной сети", inherit:"По умолчанию", on:"Включено", disabled:"Выключено",
-      failure:"При обрыве связи", block:"Блокировать (Kill Switch)", fallback:"Выбрать другой профиль", direct:"Напрямую", scripts:"Скрипты",
-      add:"Добавить", folder:"Папка", file:"Файл", processes:"Процессы", up:"Выше", down:"Ниже", show:"Показать", hide:"Скрыть", generate:"Создать ключ",
-      selectProcess:"Выбор процесса", processFilter:"Поиск по имени, пользователю или пути", allUsers:"Все пользователи",
-      processName:"Процесс", processOwner:"Пользователь", processPath:"Путь к файлу", usePath:"Добавить полный путь",
-      noPath:"Путь недоступен", nameOnly:"Путь недоступен. Снимите флажок, чтобы добавить процесс по имени.",
-      matchName:"Правило действует для всех файлов с таким именем.", matchPath:"Правило действует только для выбранного файла.",
-      loadingProcesses:"Загрузка процессов…", processFailed:"Не удалось получить список процессов.",
-      multiConnect:"Разрешить одновременные подключения", multiBusy:"Чтобы выключить этот режим, оставьте не более одного активного подключения.",
-      switchProfile:"Сменить профиль", switchQuestion:"Отключить текущий профиль и подключить выбранный?",
-      startupSingle:"Подключать один профиль", startupProfile:"Профиль для автоподключения",
-      hideExternalIP:"Скрывать внешний IP и местоположение", externalIP:"Внешний IP", locating:"Определяем внешний IP…", noIP:"Внешний IP недоступен",
-      startup:"Запуск", startupOff:"Отключено", startupRestore:"Восстанавливать предыдущие", startupSelected:"Подключать выбранные", launch:"Запускать интерфейс при входе",
-      minimized:"Запускать свёрнутым", connectOnLaunch:"Подключать при запуске интерфейса", closeToTray:"Сворачивать в трей при закрытии",
-      confirmExit:"Спрашивать при выходе", disconnectOnExit:"Отключать подключения при выходе", confirmDisconnect:"Подтверждать отключение",
-      confirmReconnect:"Подтверждать переподключение", confirmDelete:"Подтверждать удаление", notifications:"Уведомления в трее",
-      language:"Язык", auto:"Автоматически", theme:"Тема", dark:"Тёмная", light:"Светлая", system:"Системная", encryption:"Шифровать профили через DPAPI",
-      encryptionInfo:"DPAPI привязывает шифрование к компьютеру. Любой пользователь этого компьютера с копией файла сможет его расшифровать. Экспорт содержит открытые данные.", logLevel:"Уровень журнала", logLimit:"Максимум записей",
-      createProfile:"Создать профиль", exportProfile:"Экспортировать", exportProfiles:"Экспортировать все",
-      moveProfileUp:"Переместить профиль вверх", moveProfileDown:"Переместить профиль вниз",
-      allProfiles:"Все профили", deletedProfile:"Удалённый профиль", globalFailure:"Действие по умолчанию", clearAll:"Очистить весь журнал",
-      noLogs:"Записей пока нет", version:"Версия", aboutText:"Управление сетевыми подключениями для Windows 11.",
-      scriptInfo:"Служба выполняет команды от имени SYSTEM после одобрения администратором на этом компьютере.", approve:"Разрешить скрипты",
-      approveQuestion:"Разрешить указанные команды от имени SYSTEM? Выполняйте это только для доверенного профиля.",
-      revoke:"Отозвать разрешение", revokeQuestion:"Запретить запуск скриптов при следующих событиях? Уже выполняющаяся команда продолжит работу.",
-      scriptOffline:"Управление разрешениями доступно только при подключённой службе Windows.",
-      approvedLabel:"Разрешено", approvalRequired:"Требует разрешения",
-      secretExport:"Экспорт содержит ключи и пароли в открытом виде. Продолжить?", noSelection:"Выберите профиль", noFilters:"Нет правил",
-      protocol:"Протокол", server:"Сервер", port:"Порт", user:"Имя пользователя", password:"Пароль", privateKey:"Приватный ключ", publicKey:"Публичный ключ",
-      address:"Адрес", dns:"DNS", endpoint:"Адрес сервера", transport:"Транспорт", advancedFields:"Дополнительные параметры", text:"Текст",
-      validation:"Проверить", refresh:"Обновить", createSocks:"Создать SOCKS5", importHint:"Импортируйте профиль из файла или по ссылке либо введите данные SOCKS5 вручную.",
-      dropHint:"Можно перетащить файлы сюда", noResults:"Нет результатов", unknown:"Неизвестно",
-      maximize:"Развернуть или восстановить",
-      importLimit:"Выберите до 1000 файлов общим размером до 16 МБ. Размер одного профиля — до 256 КБ.",
-      importSkipped:"пропущен", importActive:"активный профиль нельзя заменить",
-      importReplaced:"одноимённый профиль из этого набора заменён", importInvalidName:"недопустимое имя файла",
-      importRenamed:"имя из ссылки не подходит для Windows, профиль переименован",
-      importOmitted:"Число сообщений, не поместившихся в окно", importRestored:"Настройки восстановлены. Автоподключение выключено.",
-      reconnect:"Переподключить", changed:"Изменения вступят в силу после переподключения.", saveAndClose:"Сохранить и закрыть",
-      disconnectQuestion:"Отключить выбранный профиль?", serviceOffline:"Для подключения туннелей требуется служба Windows.",
-      copy:"Копировать", generateQuestion:"Заменить существующий приватный ключ?",
-      profileOn:"Вкл. (профиль)", globalOn:"Вкл. (глобально)", mtu:"MTU", junk:"Мусорные пакеты",
-      headers:"Магические заголовки", awgAdvanced:"AmneziaWG 3.x", configured:"Настроено", notConfigured:"Не настроено",
-      awgKey:"Ключ защиты заголовков", awgPadding:"Дополнение пакета, байт", awgTrailers:"Случайные данные в конце пакета",
-      awgTimers:"Таймеры и рукопожатие", awgPackets:"Описания пакетов I1–I5", awgRotate:"Интервал смены ключей, с",
-      awgRetry:"Интервал повторной попытки, с", awgReject:"Срок действия ключей, с", awgKeepalive:"Тайм-аут поддержания связи, с",
-      awgAttempts:"Число попыток рукопожатия", awgCookies:"Отключить cookie", awgUnset:"Не задано",
-      awgWarning:"Ключ должен совпадать с ключом сервера. Храните его в секрете. Создавайте новый ключ только при настройке обеих сторон.",
-      awgReplace:"Заменить ключ защиты заголовков? Понадобится настроить тот же ключ на сервере.",
-      awgTimerHint:"Меняйте эти параметры только по согласованию с администратором сервера.",
-      activeServer:"Активный сервер", savedServer:"Сохранённый сервер",
-      ping:"Ping", rxLoss:"Потери (вх.)", tcpRetries:"Повторы TCP", reload:"Перечитать", discardClose:"Отбросить и закрыть",
-      connectionStats:"Статистика соединения", backToPanel:"Назад на панель", latency:"Задержка", toProxy:"До прокси", viaProxy:"Через прокси",
-      tcpSession:"TCP за сеанс", tcpTimeouts:"Таймауты TCP", tcpProbes:"Ранние повторы", retryShare:"Повторно отправлено",
-      retryNote:"Доля байтов, отправленных до прокси повторно. По ней нельзя определить потери пакетов.",
-      checkServer:"Сервер проверки", minuteAgo:"−60 с", now:"Сейчас", checkingLatency:"Измеряем задержку…", checkFailed:"Нет ответа на проверку",
-      proxyChecks:"Измерять задержку через прокси", checksOff:"Проверка отключена", chartLabel:"Задержка через прокси за минуту",
-      checkScope:"Общие интервалы для всех профилей SOCKS5 и Xray. Проверяется только выбранное подключение.",
-      panelCheckSeconds:"Главная панель, с", statsCheckSeconds:"Подробная статистика, с", intervalRange:"Введите целое число от 1 до 3600 секунд.",
-      resetIntervals:"Сбросить интервалы", emptyMinute:"За последнюю минуту нет измерений",
-      keepalive:"Интервал поддержания связи", preshared:"Общий ключ", listenPort:"Порт прослушивания",
-      kindMismatch:"Тип профиля изменился. Для AmneziaWG укажите параметры сервера во вкладке защиты DPI.",
-      saveWarning:"Сохранить с предупреждениями?", createText:"Создать из текста",
-      derivedPublic:"Публичный ключ из приватного", liveMTU:"MTU сеанса", tcpMss:"TCP MSS", udpPayload:"Данные UDP",
-      kindChangeQuestion:"Тип профиля изменится. Сохранить изменения?",
-      settingsUnavailable:"Не удалось сохранить настройки. Проверьте работу службы и повторите попытку.",
-      rulesChanged:"Список правил изменился. Загружена актуальная версия. Повторите правку.",
-      draftChanged:"Черновик изменился. Повторите действие.",
-      savedReconnectFailed:"Изменения сохранены. Переподключение не завершено."
-    },
-    en: {
-      settings:"Preferences", profiles:"Profiles", general:"General", network:"Network", security:"Security", advanced:"Advanced", logs:"Logs", about:"About",
-      off:"Not connected", starting:"Connecting", ready:"Ready", connected:"Connected", stopping:"Disconnecting", error:"Connection error",
-      selected:"Selected profile", active:"Active", split:"Split tunneling", edit:"Edit", editText:"Edit text",
-      uptime:"Uptime", send:"Send", receive:"Receive", totalSent:"Total sent", totalReceived:"Total received", ping:"Latency", loss:"Loss",
-      import:"Import", log:"Log", noProfiles:"No profiles", addProfile:"Add profile", connect:"Connect", disconnect:"Disconnect", close:"Close", minimize:"Minimize",
-      save:"Save", cancel:"Cancel", discard:"Discard", yes:"Yes", no:"No", name:"Name", create:"Create", rename:"Rename", duplicate:"Duplicate",
-      remove:"Delete", export:"Export", exportAll:"Export all", files:"From files", link:"From clipboard", open:"Open", errorTitle:"Error", warning:"Warning",
-      unsaved:"There are unsaved changes.", discardQuestion:"Save changes before closing?", deleteQuestion:"Delete this profile?", exit:"Exit", exitQuestion:"Disconnect active connections when exiting?",
-      remote:"Remote server", local:"Local interface", dpi:"DPI protection", connection:"Connection",
-      ruleStatus:"Status", applications:"Applications", networks:"Networks", exceptionsOnly:"Excluded",
-      allowedApps:"Tunneled applications", excludeApps:"Non-tunneled applications", allowedNets:"Tunneled networks and addresses", excludeNets:"Excluded networks and addresses",
-      networksRequired:"At least one network or IP address is required. Double-click an entry or press F2 to replace it.",
-      pendingRule:"Press Enter to apply the rule change or Esc to cancel it.",
-      duplicateRule:"This rule is already on the list. Change the value or press Esc.",
-      editingRule:"Editing an entry",
-      localRules:"Use profile rules", globalRules:"Global rules", bypass:"Bypass local network", inherit:"Default", on:"Enabled", disabled:"Disabled",
-      failure:"On connection loss", block:"Block (Kill Switch)", fallback:"Select another profile", direct:"Direct", scripts:"Scripts",
-      add:"Add", folder:"Folder", file:"File", processes:"Processes", up:"Move up", down:"Move down", show:"Show", hide:"Hide", generate:"Generate key",
-      selectProcess:"Select a process", processFilter:"Search by name, user or path", allUsers:"All users",
-      processName:"Process", processOwner:"User", processPath:"File path", usePath:"Add full path",
-      noPath:"Path unavailable", nameOnly:"Path unavailable. Clear the checkbox to add this process by name.",
-      matchName:"The rule applies to all files with this name.", matchPath:"The rule applies only to the selected file.",
-      loadingProcesses:"Loading processes…", processFailed:"Could not load the process list.",
-      multiConnect:"Allow multiple connections", multiBusy:"To turn this off, disconnect all but one profile first.",
-      switchProfile:"Switch profile", switchQuestion:"Disconnect the current profile and connect to the selected one?",
-      startupSingle:"Connect one profile", startupProfile:"Startup profile",
-      hideExternalIP:"Hide external IP and location", externalIP:"External IP", locating:"Checking external IP…", noIP:"External IP unavailable",
-      startup:"Startup", startupOff:"Disabled", startupRestore:"Restore previous connections", startupSelected:"Connect selected profiles", launch:"Start app on sign-in",
-      minimized:"Start minimized", connectOnLaunch:"Connect on app launch", closeToTray:"Minimize to tray when closed",
-      confirmExit:"Confirm on exit", disconnectOnExit:"Disconnect on exit", confirmDisconnect:"Confirm disconnection",
-      confirmReconnect:"Confirm reconnection", confirmDelete:"Confirm deletion", notifications:"Tray notifications",
-      language:"Language", auto:"Automatic", theme:"Theme", dark:"Dark", light:"Light", system:"System", encryption:"Encrypt profiles with DPAPI",
-      encryptionInfo:"DPAPI binds encryption to this computer. Anyone on this computer with a copy of the file can decrypt it. Exports contain plaintext data.", logLevel:"Log level", logLimit:"Maximum entries",
-      createProfile:"Create profile", exportProfile:"Export", exportProfiles:"Export all",
-      moveProfileUp:"Move profile up", moveProfileDown:"Move profile down",
-      allProfiles:"All profiles", deletedProfile:"Deleted profile", globalFailure:"Default action", clearAll:"Clear all logs",
-      noLogs:"No entries yet", version:"Version", aboutText:"Network connection management for Windows 11.",
-      scriptInfo:"The service runs commands as SYSTEM after an administrator approves them on this computer.", approve:"Approve scripts",
-      approveQuestion:"Allow these commands to run as SYSTEM? Only approve trusted profiles.",
-      revoke:"Revoke permission", revokeQuestion:"Prevent scripts from running on future events? A command already running will continue.",
-      scriptOffline:"Permission management requires the Windows service to be available.",
-      approvedLabel:"Approved", approvalRequired:"Approval required",
-      secretExport:"Exports contain plaintext keys and passwords. Continue?", noSelection:"Select a profile", noFilters:"No rules",
-      protocol:"Protocol", server:"Server", port:"Port", user:"Username", password:"Password", privateKey:"Private key", publicKey:"Public key",
-      address:"Address", dns:"DNS", endpoint:"Server address", transport:"Transport", advancedFields:"Advanced parameters", text:"Text",
-      validation:"Validate", refresh:"Refresh", createSocks:"Create SOCKS5", importHint:"Import a file, paste a link or enter SOCKS5 details manually.",
-      dropHint:"You can drop files here", noResults:"No results", unknown:"Unknown",
-      maximize:"Maximize or restore",
-      importLimit:"Choose up to 1,000 files totaling at most 16 MB. Each profile can be up to 256 KB.",
-      importSkipped:"skipped", importActive:"an active profile cannot be replaced",
-      importReplaced:"a profile with the same name in this batch was replaced", importInvalidName:"invalid filename",
-      importRenamed:"renamed because the link name is invalid on Windows",
-      importOmitted:"Additional messages that did not fit in this window", importRestored:"Settings restored. Auto-connect is off.",
-      reconnect:"Reconnect", changed:"Reconnect to apply changes.", saveAndClose:"Save and close",
-      disconnectQuestion:"Disconnect the selected profile?", serviceOffline:"The Windows service is required to connect tunnels.",
-      copy:"Copy", generateQuestion:"Replace the existing private key?",
-      profileOn:"On (profile)", globalOn:"On (global)", mtu:"MTU", junk:"Junk packets",
-      headers:"Magic headers", awgAdvanced:"AmneziaWG 3.x", configured:"Configured", notConfigured:"Not configured",
-      awgKey:"Header protection key", awgPadding:"Packet padding in bytes", awgTrailers:"Random data at the end of each packet",
-      awgTimers:"Timers and handshake", awgPackets:"Packet descriptions I1–I5", awgRotate:"Key rotation interval (s)",
-      awgRetry:"Retry interval (s)", awgReject:"Key lifetime (s)", awgKeepalive:"Keepalive timeout (s)",
-      awgAttempts:"Handshake attempts", awgCookies:"Disable cookies", awgUnset:"Not set",
-      awgWarning:"The key must match the server. Keep it secret. Generate a new key only when configuring both ends.",
-      awgReplace:"Replace the header protection key? You will need to set the same key on the server.",
-      awgTimerHint:"Change these settings only in consultation with your server administrator.",
-      activeServer:"Active server", savedServer:"Saved server",
-      ping:"Ping", rxLoss:"Packet loss (RX)", tcpRetries:"TCP retries", reload:"Reload", discardClose:"Discard and close",
-      connectionStats:"Connection statistics", backToPanel:"Back to panel", latency:"Latency", toProxy:"To proxy", viaProxy:"Via proxy",
-      tcpSession:"TCP this session", tcpTimeouts:"TCP timeouts", tcpProbes:"Early probes", retryShare:"Retransmitted",
-      retryNote:"Share of bytes sent again to the proxy. This does not measure packet loss.",
-      checkServer:"Test server", minuteAgo:"−60 s", now:"Now", checkingLatency:"Measuring latency…", checkFailed:"Check unavailable",
-      proxyChecks:"Measure latency through the proxy", checksOff:"Checks disabled", chartLabel:"Latency via proxy over the last minute",
-      checkScope:"These intervals apply to all SOCKS5 and Xray profiles. Only the selected connection is checked.",
-      panelCheckSeconds:"Main panel, s", statsCheckSeconds:"Detailed statistics, s", intervalRange:"Enter a whole number from 1 to 3600 seconds.",
-      resetIntervals:"Reset intervals", emptyMinute:"No measurements in the last minute",
-      keepalive:"Persistent keepalive", preshared:"Preshared key", listenPort:"Listen port",
-      kindMismatch:"The profile type changed. For AmneziaWG, enter the server parameters in the DPI tab.",
-      saveWarning:"Save with warnings?", createText:"Create from text",
-      derivedPublic:"Public key derived from the private key", liveMTU:"Session MTU", tcpMss:"TCP MSS", udpPayload:"UDP payload",
-      kindChangeQuestion:"The profile type will change. Save the changes?",
-      settingsUnavailable:"Settings could not be saved. Check the service and try again.",
-      rulesChanged:"The rule list changed. The latest version was loaded. Please repeat your edit.",
-      draftChanged:"The draft changed. Please try again.",
-      savedReconnectFailed:"Changes were saved. Reconnection did not complete."
-    }
-  };
-  for (const lang of ["ru","en"]) Object.assign(strings[lang],maintenanceText[lang]);
   const appName = document.title || "Tungsten";
   if (appName !== "Tungsten") document.documentElement.dataset.dev = "";
-  let state = null, language = "ru", theme = "dark", currentWindow = window.wtWindow || "main";
+  let state = null, theme = "dark", currentWindow = window.wtWindow || "main";
   let updateAvailable="";
   let serviceUpgrade=false;
-  const t = key => strings[language][key] || key;
   const call = (method, params = {}) => {
-    if (typeof window.wt !== "function") return Promise.reject(new Error("Tungsten service unavailable"));
+    if (typeof window.wt !== "function") return Promise.reject(new Error(t("error.serviceUnavailable")));
     return Promise.resolve(window.wt(method, params));
   };
   const iconButton = (name, label, fn, cls = "action", disabled = false) => node("button", {
@@ -355,7 +189,7 @@
   const activeCount = () => (state?.profiles || []).filter(running).length;
   function applyAppearance() {
     const s = settingsDraft || state?.settings || {};
-    language = s.language === "en" || s.language === "ru" ? s.language : (navigator.language || "").toLowerCase().startsWith("ru") ? "ru" : "en";
+    language = Object.hasOwn(strings,s.language) ? s.language : systemLanguage;
     theme = s.theme === "light" || s.theme === "dark" ? s.theme : window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
     document.documentElement.lang = language;
     document.documentElement.dataset.theme = theme;
@@ -383,23 +217,23 @@
     }
   }
   const openSettings = (section = "profiles", extra = {}) => call("openSettings", {section, ...extra});
-  const numberFormats={ru:[],en:[]};
+  const numberFormats={};
   function formatNumber(value,digits) {
-    const formats=numberFormats[language];
+    const formats=numberFormats[language] ||= [];
     formats[digits] ||= new Intl.NumberFormat(language,{maximumFractionDigits:digits});
     return formats[digits].format(value);
   }
+  const byteUnits=["unit.byte","unit.kb","unit.mb","unit.gb","unit.tb"];
+  const rateUnits=["unit.bps","unit.kbps","unit.mbps","unit.gbps"];
   const formatBytes = value => {
     let n = Math.max(0, Number(value) || 0), i = 0;
-    const units = language === "ru" ? ["Б","КБ","МБ","ГБ","ТБ"] : ["B","KB","MB","GB","TB"];
-    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
-    return formatNumber(n,i ? 2 : 0) + " " + units[i];
+    while (n >= 1024 && i < byteUnits.length - 1) { n /= 1024; i++; }
+    return formatNumber(n,i ? 2 : 0) + " " + t(byteUnits[i]);
   };
   const formatRate = value => {
     let n = Math.max(0, Number(value) || 0) * 8, i = 0;
-    const units = language === "ru" ? ["бит/с","кбит/с","Мбит/с","Гбит/с"] : ["bps","kbps","Mbps","Gbps"];
-    while (n >= 1000 && i < units.length - 1) { n /= 1000; i++; }
-    return formatNumber(n,i ? 1 : 0) + " " + units[i];
+    while (n >= 1000 && i < rateUnits.length - 1) { n /= 1000; i++; }
+    return formatNumber(n,i ? 1 : 0) + " " + t(rateUnits[i]);
   };
   const duration = since => {
     const seconds = Math.max(0, Math.floor(Date.now()/1000 - (Number(since) || Date.now()/1000)));
@@ -592,7 +426,7 @@
       return n;
     };
     const svg=shape("svg",{viewBox:"0 0 320 54",preserveAspectRatio:"none",role:"img",
-      "aria-label":t("chartLabel")+" · "+valid.map(v=>v.ms).join(", ")+(language==="ru" ? " мс" : " ms")});
+      "aria-label":t("chartLabel")+" · "+valid.map(v=>v.ms).join(", ")+" "+t("unit.ms")});
     const peak=Math.max(50,...valid.map(v=>v.ms))*1.15;
     const maxGap=Math.max(state.settings.panelCheckSeconds,state.settings.statsCheckSeconds)+2;
     let previous;
@@ -603,7 +437,7 @@
         svg.append(shape("line",{x1:previous.x,y1:previous.y,x2:x,y2:y,stroke:"currentColor","stroke-width":2}));
       const dot=shape("circle",{cx:x,cy:y,r:3,fill:"currentColor"});
       const title=shape("title",{});
-      title.textContent=point.ms+(language==="ru" ? " мс" : " ms");
+      title.textContent=point.ms+" "+t("unit.ms");
       dot.append(title); svg.append(dot);
       previous={x,y,at:point.at};
     }
@@ -617,17 +451,17 @@
       formatNumber(Number(value),2);
     const rtt=Number(p.rttMs);
     const ping=p.rttMs == null || !Number.isFinite(rtt) ? "—" :
-      (rtt>0 && rtt<1 ? "<1" : number(rtt))+(language === "ru" ? " мс" : " ms");
+      (rtt>0 && rtt<1 ? "<1" : number(rtt))+" "+t("unit.ms");
     const percent = value => {
       if (value == null || !Number.isFinite(Number(value))) return "—";
       const n=Number(value);
-      return n>0 && n<0.01 ? (language === "ru" ? "<0,01%" : "<0.01%") : number(n)+"%";
+      return (n>0 && n<0.01 ? "<"+number(0.01) : number(n))+"%";
     };
     const proxy=isProxy(p), now=Math.floor(Date.now()/1000);
     const sample=canCheck(p) && p.latency?.at(-1);
     const interval=statsProfile ? state.settings.statsCheckSeconds : state.settings.panelCheckSeconds;
     const fresh=sample && sample.at>=now-interval-10 && sample.at<=now;
-    const viaProxy=fresh && sample.ms>0 ? number(sample.ms)+(language==="ru" ? " мс" : " ms") : "—";
+    const viaProxy=fresh && sample.ms>0 ? number(sample.ms)+" "+t("unit.ms") : "—";
     const tcpTimeouts=p.quality==="tcp" ? number(p.tcpTimeouts ?? 0) : "—";
     const validCount=v => Number.isFinite(v) && v>=0;
     const recent=validCount(p.recentCount) && validCount(p.recentTotal) && p.recentTotal>0
@@ -653,7 +487,7 @@
       const date=new Date(at*1000);
       if (Number.isFinite(date.getTime())) {
         const time=[date.getHours(),date.getMinutes(),date.getSeconds()].map(v=>String(v).padStart(2,"0")).join(":");
-        return "\n" + (language === "ru" ? "Измерено: " : "Measured: ") + time;
+        return "\n"+t("measured")+": "+time;
       }
       return "";
     };
@@ -661,11 +495,11 @@
     let lossTitle="";
     if (validCount(p.lossCount) && validCount(p.sampleCount) && p.sampleCount>0) {
       const counts=number(p.lossCount)+" / "+number(p.sampleCount);
-      lossTitle="\n"+(language === "ru" ? "За сеанс: " : "Session: ") +
-        (proxy ? counts+(language === "ru" ? " байт" : " bytes") : percent(p.lossPercent)+" ("+counts+")");
+      lossTitle="\n"+t("session")+": "+
+        (proxy ? counts+" "+t("unit.bytes") : percent(p.lossPercent)+" ("+counts+")");
     }
     if (proxy && recent != null) {
-      lossTitle += "\n" + (language === "ru" ? "За последнюю минуту: " : "Last minute: ") + percent(recent);
+      lossTitle += "\n"+t("lastMinute")+": "+percent(recent);
     }
     help.update(proxy ? "tcpRTT" : "handshakeRTT",Number.isFinite(p.rttMs) ? measured(p.rttAt) : "");
     help.update(proxy ? "tcpRetries" : "rxLoss",lossTitle);
@@ -1034,7 +868,7 @@
     const signature=[mtu,mss,udp,p.changed].join("/");
     if (group.dataset.signature===signature) return;
     group.dataset.signature=signature;
-    const size=n=>n+(language==="ru" ? " Б" : " B");
+    const size=n=>n+" "+t("unit.byte");
     const saved=group.dataset.mtu;
     const auto=!saved || saved==="0";
     replace(group,
@@ -1087,7 +921,7 @@
       p.changed ? note("changed","warn") : null,
       p.error ? node("div",{class:"note error",text:p.error}) : null,
       info?.warnings?.length ? node("details",{class:"note warn"},node("summary",{text:t("warning")}),
-        info.warnings.map(w => node("p",{text:w}))) : null,
+        info.warnings.map(w => node("p",{text:diagnostic(w)}))) : null,
       node("div",{class:"button-row"},
         p.changed && running(p) ? button("reconnect",run(async () => {
           if (!state.settings.confirmReconnect || await confirm("reconnect","changed",false,profileText(p))) {
@@ -1150,8 +984,8 @@
     if (await confirm(method,"secretExport",true)) await trackFile(call(method,{id}));
   }
   function importReport(result) {
-    const messages=(result.messages || []).map(({label,text,code}) =>
-      node("p",{text:label+" · "+(code ? t(code) : text)}));
+    const messages=(result.messages || []).map(message =>
+      node("p",{text:message.label+" · "+diagnostic(message)}));
     if (!messages.length && !result.omitted && !result.restored) return;
     return modal("import",node("div",{},
       messages.length ? node("div",{class:"release-notes",tabindex:0},messages) : null,
@@ -1210,7 +1044,7 @@
     for (const f of dropped) {
       total+=f.size;
       if (dropped.length>1000 || total>maxTotal || (f.size>256*1024 && !/\.zip$/i.test(f.name)))
-        throw new Error(t("importLimit"));
+        throw new Error(t("error.importLimit"));
     }
     const files=[];
     for (const f of dropped) {
@@ -1872,12 +1706,12 @@
     return root;
   }
   function warningList(warnings) {
-    return node("div",{class:"release-notes",tabindex:0,text:warnings.join("\n\n")});
+    return node("div",{class:"release-notes",tabindex:0,text:warnings.map(diagnostic).join("\n\n")});
   }
   async function validateEditor() {
     const result=await call("preview",{profile:clone(editor),mode:editorMode});
     if (result.warnings?.length) await modal("warning",warningList(result.warnings),[{label:"close",value:true}]);
-    else toast(language === "ru" ? "Проверка завершена" : "Validation complete");
+    else toast(t("validationComplete"));
     return result;
   }
   async function switchEditor() {
@@ -1932,7 +1766,7 @@
     let reconnect=false;
     if (running(p)) {
       if (state.settings.confirmReconnect) {
-        const answer=await modal("save",node("p",{text:language==="ru" ? "Переподключить профиль после сохранения?" : "Reconnect the profile after saving?"}),[
+        const answer=await modal("save",node("p",{text:t("reconnectAfterSave")}),[
           {label:"cancel",value:null},{label:"save",value:false},{label:"reconnect",value:true,primary:true}]);
         if (answer === null) return false;
         reconnect=answer;
@@ -2209,14 +2043,14 @@
       maintenance.mount(content,page);
     } else if (page === "advanced") {
       content.append(node("h1",{text:t("advanced")}),fold("appearance","settings",[node("div",{class:"field-grid"},
-        settingSelect("language","language",[["auto","auto"],["ru","Русский"],["en","English"]]),
+        settingSelect("language","language",[["auto","auto"],...Object.keys(strings).map(code=>[code,"language."+code])]),
         settingSelect("theme","theme",[["dark","dark"],["light","light"],["system","system"]])
       ),settingCheck("hideExternalIP","hideExternalIP")]));
       maintenance.mount(content,page);
     } else if (page === "logs") {
       content.append(node("h1",{text:t("logs")}),
         node("div",{class:"field-grid"},
-          settingSelect("logLevel","logLevel",[["error","errorTitle"],["warning","warning"],["info","info"],["debug","Debug"]]),
+          settingSelect("logLevel","logLevel",[["error","errorTitle"],["warning","warning"],["info","info"],["debug","debug"]]),
           field("logLimit",settingsDraft.logLimit || 1000,v => {
             const n=Number(v); if (Number.isInteger(n) && n>0 && n<=5000) changeSetting("logLimit",n);
           },{type:"number",min:1,max:5000})),

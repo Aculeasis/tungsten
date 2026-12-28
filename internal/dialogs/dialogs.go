@@ -3,7 +3,6 @@
 package dialogs
 
 import (
-	"errors"
 	"path/filepath"
 	"strings"
 
@@ -26,12 +25,12 @@ type Process struct {
 func safeName(name string) error {
 	ext := filepath.Ext(name)
 	if strings.TrimSpace(name) != name || model.ValidProfileName(strings.TrimSuffix(name, ext)) != nil {
-		return errors.New("Недопустимое имя файла экспорта")
+		return model.Problem("exportFilename")
 	}
 	switch strings.ToLower(ext) {
 	case ".conf", ".yaml", ".yml", ".json", ".zip", ".txt":
 		return nil
 	default:
-		return errors.New("Недопустимое расширение файла экспорта")
+		return model.Problem("exportExtension")
 	}
 }

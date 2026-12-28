@@ -17,6 +17,7 @@ import (
 
 	"tungsten/internal/instance"
 	"tungsten/internal/ipc"
+	"tungsten/internal/locales"
 	"tungsten/internal/model"
 	"tungsten/internal/routing"
 	"tungsten/internal/tray"
@@ -59,10 +60,10 @@ func TestConflictMessages(t *testing.T) {
 			policies = append(policies, q)
 		}
 		err := routing.Check(policies)
-		if got := errorText(err, "en"); got != "“Office 100% · WG” and “Office 100% · AWG” "+tc.en {
+		if got := locales.ErrorText(err, "en"); got != "“Office 100% · WG” and “Office 100% · AWG” "+tc.en {
 			t.Errorf("English conflict: %s", got)
 		}
-		if got := errorText(err, "ru"); got != "Конфликт профилей «Office 100% · WG» и «Office 100% · AWG» ("+tc.ru+")" {
+		if got := locales.ErrorText(err, "ru"); got != "Конфликт профилей «Office 100% · WG» и «Office 100% · AWG» ("+tc.ru+")" {
 			t.Errorf("Russian conflict: %s", got)
 		}
 	}
@@ -79,8 +80,36 @@ func TestConflictSnapshotFollowsLanguage(t *testing.T) {
 		data, err := app.getState(false)
 		var result model.State
 		if err != nil || json.Unmarshal(data, &result) != nil || len(result.Profiles) != 1 ||
-			result.Profiles[0].Error != errorText(issue, lang) || result.Profiles[0].Problem != nil {
+			result.Profiles[0].Error != locales.ErrorText(issue, lang) || result.Profiles[0].Problem != nil {
 			t.Fatal("profile error did not follow UI language", lang, err)
+		}
+	}
+}
+
+func TestLiveProblemUsesMatchingSnapshotLanguage(t *testing.T) {
+	issue := model.Problem("profileActive", "Office 100%")
+	live := []model.Summary{{ID: "one", Problem: issue}}
+	st := model.State{Revision: "base", Settings: model.DefaultSettings()}
+	app := &Application{done: make(chan struct{}), cfg: Config{Call: ipc.Local(func(req model.Request, _ bool) (any, error) {
+		if req.Revision == "" {
+			return st, nil
+		}
+		return model.Updates{Revision: st.Revision, Updates: live, Logs: []model.Entry{{Message: "sample"}}, LogRevision: 42}, nil
+	})}}
+	close(app.done)
+	for _, lang := range []string{"ru", "en"} {
+		st.Settings.Language, st.Revision = lang, "revision-"+lang
+		app.changed()
+		if _, err := app.getState(false); err != nil {
+			t.Fatal(err)
+		}
+		data, err := app.snapshotFor(model.Request{Method: "state", Revision: st.Revision, Logs: true})
+		var update model.Updates
+		if err != nil || json.Unmarshal(data, &update) != nil || len(update.Updates) != 1 ||
+			update.Revision != st.Revision || update.LogRevision != 42 || len(update.Logs) != 1 ||
+			update.Updates[0].Error != locales.ErrorText(issue, lang) || update.Updates[0].Problem != nil ||
+			live[0].Problem != issue || live[0].Error != "" {
+			t.Fatal("translation changed the live update or its source", lang, err)
 		}
 	}
 }
@@ -99,7 +128,7 @@ func TestEmbeddedDocumentPolicy(t *testing.T) {
 			t.Fatal("invalid embedded document or bindings")
 		}
 		digest := sha256.Sum256([]byte(src))
-		if !strings.Contains(html, `id="help"`) || !strings.Contains(src, "const fieldHelp") || !strings.Contains(src, "function createTooltips") {
+		if !strings.Contains(html, `id="help"`) || !strings.Contains(src, `"help.rxLoss"`) || !strings.Contains(src, "function createTooltips") {
 			t.Fatal("field descriptions and tooltip logic must be embedded with the app")
 		}
 		if !strings.Contains(html, "script-src 'sha256-"+base64.StdEncoding.EncodeToString(digest[:])+"'") {
@@ -364,6 +393,7 @@ func TestCacheAndLocalSeparation(t *testing.T) {
 			return nil, errors.New("offline")
 		}
 		st := model.State{Online: true, Selected: "saved", Settings: model.DefaultSettings()}
+		st.Settings.Language = "ru"
 		if r.Logs {
 			st.Logs = []model.Entry{{Message: "synthetic-entry"}}
 		}
@@ -394,6 +424,9 @@ func TestCacheAndLocalSeparation(t *testing.T) {
 	var st model.State
 	if e != nil || json.Unmarshal(data, &st) != nil || st.Online || st.Selected != "" || len(st.Profiles) != 0 {
 		t.Fatal("stale connected state after losing service")
+	}
+	if st.Settings.Language != "ru" || app.snapshot.st.Settings.Language != "ru" {
+		t.Fatal("the offline window and tray must keep the last known language")
 	}
 	app.cfg.Installed = false
 	app.changed()

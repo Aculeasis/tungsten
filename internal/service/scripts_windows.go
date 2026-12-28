@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"maps"
 	"path/filepath"
 	"strconv"
@@ -20,6 +19,7 @@ import (
 // Only the admin-only pipe may request or approve a script preview. No
 // method accepts a command for immediate execution, even from this pipe.
 type Approval struct {
+	Language string   `json:"language"`
 	ID       string   `json:"id"`
 	Name     string   `json:"name"`
 	Commands []string `json:"commands"`
@@ -50,7 +50,7 @@ func (m *Manager) approved(p model.Profile) bool {
 }
 func approvePreview(p model.Profile) (Approval, error) {
 	if !hasCommands(p) {
-		return Approval{}, errors.New("В профиле нет скриптов")
+		return Approval{}, model.Problem("noScripts")
 	}
 	a := Approval{ID: p.ID, Name: model.ProfileLabel(p.Name, p.Kind), Digest: scriptDigest(p)}
 	for _, k := range hooks {
@@ -59,7 +59,7 @@ func approvePreview(p model.Profile) (Approval, error) {
 			continue
 		}
 		if len(command) > 1024 || strings.IndexFunc(command, model.UnsafeDisplayRune) >= 0 {
-			return Approval{}, errors.New("Команда не помещается в безопасный предпросмотр")
+			return Approval{}, model.Problem("scriptTooLong")
 		}
 		a.Commands = append(a.Commands, k+" = "+command)
 	}
@@ -71,7 +71,7 @@ func (m *Manager) approve(id, digest string) error {
 		return errNotFound
 	}
 	if m.offline {
-		return errors.New("Требуется установленная служба")
+		return model.Problem("scriptService")
 	}
 	if digest != "" {
 		a, e := approvePreview(*p)
@@ -79,7 +79,7 @@ func (m *Manager) approve(id, digest string) error {
 			return e
 		}
 		if a.Digest != digest {
-			return errors.New("Скрипты изменены, подтвердите ещё раз")
+			return model.Problem("scriptChanged")
 		}
 	}
 	d := m.data
@@ -242,7 +242,7 @@ func runHookProcess(ctx context.Context, dir, path, line string) error {
 		return err
 	}
 	if code != 0 {
-		return errors.New("Ненулевой код завершения команды")
+		return model.Problem("scriptExit")
 	}
 	return nil
 }

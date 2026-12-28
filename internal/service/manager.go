@@ -250,7 +250,7 @@ func (m *Manager) publish() {
 			item.Link = a.state.Link
 			item.State = a.state.State
 			item.Active = true
-			item.Error = a.state.Message
+			item.Problem = a.state.Problem
 			item.Since = a.state.Since
 			item.Changed = a.changed(p, m.data.Settings)
 			item.Local = a.source.Options.Local
@@ -332,13 +332,13 @@ func (m *Manager) persist(d storage.Data, save func(string, storage.Data) error)
 			m.publish()
 			return errRecovery
 		}
-		return errors.New("Не удалось сохранить данные. Проверьте права на папку профилей и свободное место")
+		return model.Problem("saveData")
 	}
 	m.applyData(d)
 	return nil
 }
 
-var errRecovery = errors.New("Запись не завершена. Проверьте права и свободное место в хранилище. До восстановления запись и скрипты отключены")
+var errRecovery = model.Problem("storageRecovery")
 
 func (m *Manager) recoverStorage() error {
 	d, e := storage.Load(m.dir)

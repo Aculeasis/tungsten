@@ -22,7 +22,7 @@ func TestNotifyLayout(t *testing.T) {
 // Resolve system exports only. No shell icon is registered.
 func TestTrayExports(t *testing.T) {
 	for _, p := range []*windows.LazyProc{shellNotify, createMenu, insertMenuItem, destroyMenu, trackMenu, cursorPos,
-		foregroundWindow, postMessage, destroyIcon, userLanguage, createDIB, createBitmap, deleteObject, createIcon, copyMemory} {
+		foregroundWindow, postMessage, destroyIcon, createDIB, createBitmap, deleteObject, createIcon, copyMemory} {
 		if err := p.Find(); err != nil {
 			t.Errorf("missing system export: %v", err)
 		}

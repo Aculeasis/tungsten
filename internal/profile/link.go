@@ -3,7 +3,6 @@ package profile
 import (
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"net/url"
 	"strconv"
 	"strings"
@@ -30,11 +29,11 @@ func parseLink(name, source string) (model.Profile, error) {
 	if scheme == "vmess" && !strings.Contains(body, "@") {
 		data, ok := decodeBase64(body)
 		if !ok {
-			return model.Profile{}, errors.New("invalid VMess link encoding")
+			return model.Profile{}, model.Problem("profileVMessEncoding")
 		}
 		var values map[string]any
 		if err := json.Unmarshal(data, &values); err != nil {
-			return model.Profile{}, errors.New("invalid VMess link data")
+			return model.Profile{}, model.Problem("profileVMessData")
 		}
 		for key, v := range values {
 			var s string
@@ -104,10 +103,10 @@ func parseLink(name, source string) (model.Profile, error) {
 		}
 		u, err := url.Parse(scheme + "://" + body)
 		if err != nil || u.Hostname() == "" || u.Port() == "" || u.User == nil {
-			return model.Profile{}, errors.New("invalid proxy link")
+			return model.Profile{}, model.Problem("profileProxyLink")
 		}
 		if u.Path != "" && u.Path != "/" {
-			return model.Profile{}, errors.New("unsupported path in proxy link")
+			return model.Profile{}, model.Problem("profileLinkPath")
 		}
 		if p.Name == "" {
 			p.Name = u.Fragment
@@ -115,7 +114,7 @@ func parseLink(name, source string) (model.Profile, error) {
 		p.Fields["Server"], p.Fields["Port"] = u.Hostname(), u.Port()
 		password, hasPassword := u.User.Password()
 		if hasPassword && scheme != "ss" {
-			return model.Profile{}, errors.New("invalid proxy link credentials")
+			return model.Profile{}, model.Problem("profileLinkCredentials")
 		}
 		user := u.User.Username()
 		switch scheme {
@@ -131,19 +130,19 @@ func parseLink(name, source string) (model.Profile, error) {
 			}
 			method, password, ok := strings.Cut(user, ":")
 			if !ok || method == "" || password == "" {
-				return model.Profile{}, errors.New("invalid Shadowsocks credentials")
+				return model.Profile{}, model.Problem("profileShadowsocksCredentials")
 			}
 			p.Fields["Protocol"], p.Fields["Method"], p.Fields["Password"] = "shadowsocks", method, password
 		default:
-			return model.Profile{}, errors.New("unsupported link scheme")
+			return model.Profile{}, model.Problem("profileLinkScheme")
 		}
 		query, err := url.ParseQuery(u.RawQuery)
 		if err != nil {
-			return model.Profile{}, errors.New("invalid proxy link parameters")
+			return model.Profile{}, model.Problem("profileLinkParameters")
 		}
 		for key, values := range query {
 			if len(values) != 1 {
-				return model.Profile{}, errors.New("duplicate proxy link parameter")
+				return model.Profile{}, model.Problem("profileLinkDuplicate")
 			}
 			s := values[0]
 			field := map[string]string{
@@ -163,7 +162,7 @@ func parseLink(name, source string) (model.Profile, error) {
 		}
 	}
 	if p.Fields["Server"] == "" || p.Fields["Port"] == "" {
-		return model.Profile{}, errors.New("proxy link requires a server and port")
+		return model.Profile{}, model.Problem("profileLinkEndpoint")
 	}
 	// Resolve contextual parameters after parsing the whole query. Map
 	// iteration order must not decide which transport receives a setting.

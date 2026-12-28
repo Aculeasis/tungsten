@@ -2,7 +2,6 @@
 package routing
 
 import (
-	"errors"
 	"net/netip"
 	"path/filepath"
 	"strconv"
@@ -50,13 +49,13 @@ func apps(list []string) ([]string, error) {
 	for _, s := range list {
 		v := normalize(s)
 		if v == "" || v == "." || strings.ContainsAny(v, "\x00*?<>\r\n\"|") {
-			return nil, errors.New("Укажите имя приложения, путь к программе или папку")
+			return nil, model.Problem("routeApp")
 		}
 		if !strings.Contains(v, "\\") {
 			v = strings.TrimSuffix(v, ".exe")
 		}
 		if v == "" {
-			return nil, errors.New("Пустое имя приложения")
+			return nil, model.Problem("routeName")
 		}
 		out = append(out, v)
 	}
@@ -73,7 +72,7 @@ func nets(list []string) ([]netip.Prefix, error) {
 		}
 		p, err := netip.ParsePrefix(s)
 		if err != nil || p.Addr().Is4In6() {
-			return nil, errors.New("Ожидается IPv4, IPv6 или сеть CIDR")
+			return nil, model.Problem("routeIP")
 		}
 		out = append(out, p.Masked())
 	}
@@ -106,7 +105,7 @@ func Compile(p model.Profile, s model.Settings) (*Policy, error) {
 	if port := strings.TrimSpace(p.Fields["ListenPort"]); port != "" && (p.Kind == "awg" || p.Kind == "wg") {
 		n, err := strconv.ParseUint(port, 10, 16)
 		if err != nil {
-			return nil, errors.New("ListenPort должен быть целым числом от 0 до 65535")
+			return nil, model.Problem("routePort")
 		}
 		q.listenPort = uint16(n)
 	}
@@ -114,7 +113,7 @@ func Compile(p model.Profile, s model.Settings) (*Policy, error) {
 		q.Failure = s.OnFailure
 	}
 	if !model.ValidFailure(q.Failure) {
-		return nil, errors.New("Недопустимый режим при обрыве")
+		return nil, model.Problem("routeFailure")
 	}
 	switch p.Options.BypassLAN {
 	case "on":
@@ -123,7 +122,7 @@ func Compile(p model.Profile, s model.Settings) (*Policy, error) {
 		q.bypass = false
 	case "", "inherit":
 	default:
-		return nil, errors.New("Недопустимый режим LAN")
+		return nil, model.Problem("routeLAN")
 	}
 	var err error
 	if q.apps, err = apps(r.Apps); err != nil {
@@ -146,7 +145,7 @@ func Compile(p model.Profile, s model.Settings) (*Policy, error) {
 		}
 		ip, e := netip.ParseAddr(strings.TrimSpace(str))
 		if e != nil || ip.Zone() != "" || ip.IsUnspecified() || ip.IsMulticast() {
-			return nil, errors.New("DNS должен быть IP-адресом")
+			return nil, model.Problem("routeDNS")
 		}
 		q.Resolvers = append(q.Resolvers, ip.Unmap())
 	}

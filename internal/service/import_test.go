@@ -155,6 +155,9 @@ func TestImportReportBoundsAndPriority(t *testing.T) {
 	if len(got.IDs) != 1 || len(got.Messages) != 200 || got.Omitted != 41 || got.Messages[0].Label != "№2" {
 		t.Fatalf("report lost the import outcome (%d profiles, %d messages, %d omitted)", len(got.IDs), len(got.Messages), got.Omitted)
 	}
+	if msg := got.Messages[1]; msg.Code != "profileUnknownDirective" || len(msg.Args) != 1 || msg.Text != "" {
+		t.Fatal("import warning lost its translation key or position")
+	}
 	var report importReport
 	report.add(model.ImportMessage{Label: "a", Text: strings.Repeat("x", 256<<10)})
 	report.add(model.ImportMessage{Label: "b", Code: "importSkipped"})

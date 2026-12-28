@@ -4,7 +4,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const app = ["help.js","tooltips.js","maintenance.js","app.js"].map(file =>
+const strings={en:require("../../locales/en.json"),ru:require("../../locales/ru.json")};
+const app = ["tooltips.js","maintenance.js","app.js"].map(file =>
   fs.readFileSync(path.join(__dirname,"../web",file),"utf8")).join("\n");
 
 function bridge(lang="en") {
@@ -12,7 +13,7 @@ function bridge(lang="en") {
   const window={addEventListener(){},chrome:{webview:{postMessage:msg=>sent.push(JSON.parse(msg))}}};
   const document={documentElement:{lang}};
   const source=fs.readFileSync(path.join(__dirname,"../web/binding.js"),"utf8");
-  vm.runInNewContext(source,{window,document,TextEncoder})("test","main",256,16);
+  vm.runInNewContext(source,{window,document,TextEncoder,strings,systemLanguage:"en"})("test","main",256,16);
   return {wt:window.wt,sent,answer:window._wttest};
 }
 
@@ -103,7 +104,7 @@ class Element {
     return e;
   }
 }
-function harness(mode,kind="awg",preferences={}) {
+function harness(mode,kind="awg",preferences={},systemLanguage="ru") {
   const doc = {};
   doc.documentElement = new Element("html",doc);
   doc.createElement = tag => new Element(tag,doc);
@@ -147,7 +148,7 @@ function harness(mode,kind="awg",preferences={}) {
     return true;
   };
   const window={wtWindow:mode,wt,addEventListener(){},matchMedia:() => ({matches:false,addEventListener(){}})};
-  const context={window,document:doc,Node:Element,navigator:{language:"ru-RU"},console,Date,JSON,Promise,
+  const context={window,document:doc,Node:Element,strings,systemLanguage,console,Date,JSON,Promise,
     setInterval:fn => intervals.push(fn),setTimeout,clearTimeout,Uint8Array,btoa};
   vm.runInNewContext(app,context,{filename:"app.js"});
   const settle=async () => {for(let i=0;i<5;i++) await new Promise(resolve => setImmediate(resolve));};
@@ -625,6 +626,23 @@ test("offline panel links to the service page, with setup controls locked",async
   assert.match(h.doc.querySelector("#maintenance").textContent,/Setup manages/);
 });
 
+test("service errors keep the translated reason when the profile store also fails",async ()=>{
+  for (const [language, install, cancelled] of [
+    ["ru","Установить службу","Операция отменена."],
+    ["en","Install service","Operation cancelled."]
+  ]) {
+    const h=harness("settings","awg",{language});
+    await h.settle(); h.window.wtEvent("open",{section:"service"}); await h.settle();
+    const original=h.window.wt;
+    h.window.wt=async(method,params)=>{
+      if (method==="manageService") throw new Error("cancelled\nSynthetic store failure");
+      return original(method,params);
+    };
+    h.byText(install).click(); await h.settle();
+    assert.equal(h.doc.querySelector("#toast").textContent,cancelled+"\nSynthetic store failure");
+  }
+});
+
 test("advanced owns update preferences and About offers the right release action",async ()=>{
   for(const mode of ["portable","setup"]){
     const h=harness("settings","awg",{language:"en"});
@@ -858,7 +876,8 @@ test("tray exit reports a cancelled option even when the next queued write succe
 });
 
 test("only captions for documented topics trigger help in either language",async () => {
-  const catalog=vm.runInNewContext(fs.readFileSync(path.join(__dirname,"../web/help.js"),"utf8")+"\nfieldHelp");
+  const catalog=Object.fromEntries(Object.keys(strings.en).filter(k=>k.startsWith("help."))
+    .map(k=>[k.slice(5),{ru:strings.ru[k],en:strings.en[k]}]));
   for (const key of ["text","show","active","send","totalReceived","theme","language","name","confirmDelete"])
     assert.ok(!Object.hasOwn(catalog,key),key);
   for (const [key,entry] of Object.entries(catalog)) {
@@ -1095,13 +1114,29 @@ test("documents with many short lines remain editable without syntax markup",asy
   assert.equal(h.doc.querySelector(".syntax").textContent,"");
 });
 
+test("the profile card and validation translate diagnostics without interpreting arguments",async () => {
+  for (const language of ["en","ru"]) {
+    const h=harness("settings","awg",{language:language==="en" ? "ru" : "en"});
+    h.profile.warnings=[{code:"profileUnsupportedField",args:["$&%s","12"]}];
+    await h.settle();
+    h.state.settings.language=language;
+    h.intervals[0](); await h.settle();
+    const expected=language==="en" ? "Unsupported field in [$&%s] at line 12" :
+      "Неподдерживаемое поле в секции [$&%s] в строке 12";
+    assert.equal(h.doc.querySelector("details").querySelector("p").textContent,expected);
+    h.byText(language==="en" ? "Edit text" : "Изменить текст").click(); await h.settle();
+    h.byText(language==="en" ? "Validate" : "Проверить").click(); await h.settle();
+    assert.equal(h.doc.querySelector(".release-notes").textContent,expected);
+  }
+});
+
 test("validation shows all diagnostics as text without copying them back into the draft",async () => {
   const h=harness("settings","awg",{language:"en"}); await h.settle();
-  h.profile.warnings=Array.from({length:500},(_,i)=>"<b>Warning "+i+"</b>");
+  h.profile.warnings=Array.from({length:500},(_,i)=>({text:"<b>Warning "+i+"</b>"}));
   h.byText("Edit text").click(); await h.settle();
   h.byText("Validate").click(); await h.settle();
   const messages=h.doc.querySelector(".release-notes");
-  assert.equal(messages.textContent,h.profile.warnings.join("\n\n"));
+  assert.equal(messages.textContent,h.profile.warnings.map(w=>w.text).join("\n\n"));
   assert.equal(messages.children.length,0);
   const input=h.calls.find(([m])=>m==="preview")[1].profile;
   assert.equal(input.source,h.profile.source);
@@ -1692,6 +1727,7 @@ test("import reports localize outcomes and retain plain diagnostics, omissions a
     const original=h.window.wt;
     const messages=["importSkipped","importActive","importReplaced","importInvalidName","importRenamed"]
       .map((code,i)=>({label:"№"+(i+1),code}));
+    messages.push({label:"Example · WG",code:"profileUnsupportedField",args:["Interface","8"]});
     messages.push({label:"Example · WG",text:"<b>plain text</b>"});
     h.window.wt=(method,params)=>method==="importFiles" ? {ids:[],messages,omitted:7,restored:true} : original(method,params);
     h.byText(language==="en" ? "From files" : "Из файлов").click(); await h.settle();
@@ -1701,12 +1737,14 @@ test("import reports localize outcomes and retain plain diagnostics, omissions a
       "№1 · skipped","№2 · an active profile cannot be replaced",
       "№3 · a profile with the same name in this batch was replaced","№4 · invalid filename",
       "№5 · renamed because the link name is invalid on Windows",
+      "Example · WG · Unsupported field in [Interface] at line 8",
       "Example · WG · <b>plain text</b>","Additional messages that did not fit in this window · 7",
       "Settings restored. Auto-connect is off."
     ] : [
       "№1 · пропущен","№2 · активный профиль нельзя заменить",
       "№3 · одноимённый профиль из этого набора заменён","№4 · недопустимое имя файла",
       "№5 · имя из ссылки не подходит для Windows, профиль переименован",
+      "Example · WG · Неподдерживаемое поле в секции [Interface] в строке 8",
       "Example · WG · <b>plain text</b>","Число сообщений, не поместившихся в окно · 7",
       "Настройки восстановлены. Автоподключение выключено."
     ]);
@@ -2474,6 +2512,25 @@ test("full snapshots and live updates keep selected and live transport metrics s
   assert.equal(h.doc.querySelector("#stat-ping").textContent,"—");
   assert.equal(h.doc.querySelector("#stat-loss").textContent,"—");
   assert.doesNotMatch(statHelp(h.doc.querySelector("#stat-ping")),/Измерено:/);
+});
+
+test("automatic language follows the native host on startup and after a manual selection",async () => {
+  for (const system of ["en","ru"]) {
+    const h=harness("settings","awg",{language:"auto"},system); await h.settle();
+    const check=language=>{
+      assert.equal(h.doc.documentElement.lang,language);
+      assert.ok(h.byText(language==="en" ? "Edit" : "Изменить"));
+    };
+    check(system);
+    const explicit=system==="en" ? "ru" : "en";
+    h.state.settings.language=explicit;
+    h.intervals[0](); await h.settle();
+    check(explicit);
+    h.state.settings.language="auto";
+    h.intervals[0](); await h.settle();
+    check(system);
+    assert.equal(h.calls.filter(([method])=>method==="settings").length,0);
+  }
 });
 
 test("external theme changes preserve editor focus and language changes restore it",async () => {

@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/sys/windows"
 	"tungsten/internal/instance"
+	"tungsten/internal/locales"
 	"tungsten/internal/model"
 )
 
@@ -24,7 +25,6 @@ var (
 	foregroundWindow = user32.NewProc("SetForegroundWindow")
 	postMessage      = user32.NewProc("PostMessageW")
 	destroyIcon      = user32.NewProc("DestroyIcon")
-	userLanguage     = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetUserDefaultUILanguage")
 )
 
 const (
@@ -70,7 +70,6 @@ func putWide(dst []uint16, text string) {
 type Tray struct {
 	hwnd, icon     uintptr
 	callback       uint32
-	systemLang     uint16
 	mu             sync.RWMutex
 	current        snapshot
 	popup          *popupMenu // UI thread only, for the duration of TrackPopupMenuEx
@@ -91,7 +90,7 @@ func notifyShell(op uintptr, n *notifyIconData) error {
 	ok, _, err := shellNotify.Call(op, uintptr(unsafe.Pointer(n)))
 	if ok == 0 {
 		if err == nil || errors.Is(err, windows.ERROR_SUCCESS) {
-			return errors.New("Shell_NotifyIconW: операция не выполнена")
+			return model.Problem("operationFailed", "Shell_NotifyIconW")
 		}
 		return fmt.Errorf("Shell_NotifyIconW: %w", err)
 	}
@@ -102,12 +101,11 @@ func notifyShell(op uintptr, n *notifyIconData) error {
 // WM_LBUTTONUP and WM_RBUTTONUP messages in LPARAM.
 func New(hwnd, icon uintptr, callback uint32) (*Tray, error) {
 	if hwnd == 0 || icon == 0 || callback < 0x400 {
-		return nil, errors.New("Недопустимые параметры трея")
+		return nil, model.Problem("trayParameters")
 	}
-	lang, _, _ := userLanguage.Call()
-	t := &Tray{hwnd: hwnd, icon: icon, callback: callback, systemLang: uint16(lang),
+	t := &Tray{hwnd: hwnd, icon: icon, callback: callback,
 		updates: make(chan struct{}, 1), done: make(chan struct{}), finished: make(chan struct{})}
-	t.current.language = languageFor("auto", t.systemLang)
+	t.current.language = locales.System()
 	t.current.theme = model.DefaultSettings().Theme
 	n := t.data(t.current)
 	if err := notifyShell(nimAdd, &n); err != nil {
@@ -129,11 +127,11 @@ func (t *Tray) Update(st model.State) {
 		return
 	}
 	t.mu.Lock()
-	if t.current.matches(st, t.systemLang) {
+	if t.current.matches(st) {
 		t.mu.Unlock()
 		return
 	}
-	t.current = summarize(st, t.systemLang)
+	t.current = summarize(st)
 	t.mu.Unlock()
 	select {
 	case <-t.done:
@@ -193,13 +191,13 @@ func (t *Tray) Notify(message string) {
 // Restore registers the icon again after the shell broadcasts TaskbarCreated.
 func (t *Tray) Restore() error {
 	if t == nil {
-		return errors.New("Трей не создан")
+		return model.Problem("trayMissing")
 	}
 	t.nativeMu.Lock()
 	defer t.nativeMu.Unlock()
 	select {
 	case <-t.done:
-		return errors.New("Трей закрыт")
+		return model.Problem("trayClosed")
 	default:
 	}
 	n := t.data(t.snapshot())

@@ -3,13 +3,12 @@ package desktop
 import (
 	"encoding/base64"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/amnezia-vpn/amneziawg-windows/v3/conf"
 	"github.com/bowerbird-si/laravel-go-countries/flags"
 	"tungsten/internal/dialogs"
+	"tungsten/internal/locales"
 	"tungsten/internal/model"
 )
 
@@ -30,7 +29,7 @@ type params struct {
 	Yes        bool   `json:"yes"`
 }
 
-var errCommand = errors.New("Недопустимая команда окна")
+var errCommand = model.Problem("windowCommand")
 var okValue = json.RawMessage("true")
 
 func (w *window) receive(msg string) {
@@ -60,7 +59,7 @@ func keys(generate bool, private string) (json.RawMessage, error) {
 		key, err = conf.NewPrivateKeyFromString(strings.TrimSpace(private))
 	}
 	if err != nil || key == nil || key.IsZero() {
-		return nil, errors.New("Некорректный закрытый ключ WG")
+		return nil, model.Problem("privateKey")
 	}
 	data := map[string]string{"publicKey": key.Public().String()}
 	if generate {
@@ -136,7 +135,7 @@ func (w *window) perform(p params, raw json.RawMessage) (json.RawMessage, error)
 		// HeaderProtectionKey uses 32 random bytes, not a WG private key.
 		key, e := conf.NewPresharedKey()
 		if e != nil || key == nil || key.IsZero() {
-			return nil, errors.New("Не удалось создать ключ защиты заголовков")
+			return nil, model.Problem("generateHeaderKey")
 		}
 		return json.Marshal(key.String())
 	case "processes":
@@ -148,7 +147,11 @@ func (w *window) perform(p params, raw json.RawMessage) (json.RawMessage, error)
 		if p.Kind != "file" && p.Kind != "folder" {
 			return nil, errCommand
 		}
-		err = a.ui(func() error { path, e := dialogs.Pick(w.hwnd, p.Kind, a.lang); result = path; return e })
+		err = a.ui(func() error {
+			path, e := dialogs.Pick(w.hwnd, p.Kind, a.last.Settings.Language)
+			result = path
+			return e
+		})
 	case "clipboard":
 		if len(p.Text) > model.MaxArchiveBytes {
 			return nil, errCommand
@@ -161,7 +164,7 @@ func (w *window) perform(p params, raw json.RawMessage) (json.RawMessage, error)
 		return okValue, a.requestExit(p.Disconnect)
 	case "approve":
 		if !a.cfg.Installed && a.cfg.Transition == nil {
-			return nil, errors.New("Требуется установленная служба Tungsten")
+			return nil, model.Problem("serviceRequired")
 		}
 		defer a.changed()
 		return okValue, requestApproval(w.hwnd, p.ID)
@@ -179,7 +182,7 @@ func (w *window) perform(p params, raw json.RawMessage) (json.RawMessage, error)
 		}
 		var written chan error
 		if err := a.ui(func() error {
-			path, err := dialogs.ChooseExport(w.hwnd, file, a.lang)
+			path, err := dialogs.ChooseExport(w.hwnd, file, a.last.Settings.Language)
 			if err != nil || path == "" {
 				return err
 			}
@@ -229,7 +232,7 @@ func (w *window) importSources(p params) (json.RawMessage, error) {
 		var paths []string
 		err = a.ui(func() error {
 			var e error
-			paths, e = dialogs.ChooseProfiles(w.hwnd, a.lang)
+			paths, e = dialogs.ChooseProfiles(w.hwnd, a.last.Settings.Language)
 			return e
 		})
 		if err == nil && len(paths) != 0 {
@@ -247,7 +250,7 @@ func (w *window) importSources(p params) (json.RawMessage, error) {
 				ok = false
 			}
 			if !ok || len(link) > model.MaxProfileBytes || strings.ContainsAny(link, "\r\n\x00") {
-				return nil, errors.New("Скопируйте одну ссылку VLESS, VMess, Trojan или Shadowsocks")
+				return nil, model.Problem("clipboardLink")
 			}
 			files = []model.ImportFile{{Data: []byte(link)}}
 		}
@@ -280,11 +283,11 @@ func (w *window) importSources(p params) (json.RawMessage, error) {
 			if len(names) > 10 {
 				names = append(append([]string{}, names[:10]...), "…")
 			}
-			prompt := fmt.Sprintf(a.lang("Совпадений имён — %d.\n%s\n\nДа — оставить обе версии.\nНет — выбрать замену или пропуск.\nОтмена — прервать импорт.", "%d duplicate names.\n%s\n\nYes keeps both versions.\nNo lets you replace or skip.\nCancel stops the import."), len(c.Names), strings.Join(names, "\n"))
+			prompt := locales.Format(a.last.Settings.Language, "dialog.duplicates", len(c.Names), strings.Join(names, "\n"))
 			switch nativeDialog(w.hwnd, prompt, 0x23) {
 			case 6:
 			case 7:
-				msg := a.lang("Заменить существующие профили с такими именами?\nНет — пропустить их.", "Replace existing profiles with these names?\nNo skips them.")
+				msg := a.lang("dialog.replace")
 				switch nativeDialog(w.hwnd, msg, 0x133) {
 				case 6:
 					request.Conflict = "replace"
@@ -298,7 +301,7 @@ func (w *window) importSources(p params) (json.RawMessage, error) {
 			}
 		}
 		if !cancel && c.Settings {
-			msg := a.lang("Восстановить общие настройки из архива? Автоподключение будет выключено. Разрешения на скрипты не переносятся.", "Restore settings from the archive? Auto-connect will be disabled. Script approvals are never imported.")
+			msg := a.lang("dialog.restore")
 			switch nativeDialog(w.hwnd, msg, 0x123) {
 			case 6:
 				request.Restore = true

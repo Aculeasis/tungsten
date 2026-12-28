@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"net"
 	"time"
 
@@ -10,7 +9,7 @@ import (
 	"tungsten/internal/release"
 )
 
-var errUpdateTunnel = errors.New("Выбранный VPN-профиль недоступен для обновлений")
+var errUpdateTunnel = model.Problem("updateTunnel")
 
 // A ready proxy accepts connections before its first reply confirms it.
 func updateReady(a *active) bool {

@@ -217,11 +217,11 @@ func TestXrayNoSystemActions(t *testing.T) {
 		t.Fatal("site failure reported as a tunnel failure")
 	}
 	s.SubmitError(errors.New("authentication failed"))
-	if v := s.Snapshot(); v.State != "error" || v.Message != "Server rejected authentication" {
+	if v := s.Snapshot(); v.State != "error" || v.Problem == nil || v.Problem.Code != "serverAuth" {
 		t.Fatal("auth failure not reported")
 	}
 	s.SubmitError(errors.New("failed to dial to server proxy.example"))
-	if s.Snapshot().Message != "Profile server unreachable" {
+	if p := s.Snapshot().Problem; p == nil || p.Code != "serverUnreachable" || p.Text != "" || len(p.Args) != 0 {
 		t.Fatal("expected a sanitized connection error")
 	}
 }

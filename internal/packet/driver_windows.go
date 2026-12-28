@@ -5,7 +5,6 @@ package packet
 import (
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"net/netip"
 	"runtime"
 	"syscall"
@@ -13,6 +12,7 @@ import (
 
 	"golang.org/x/sys/windows"
 	"tungsten/internal/instance"
+	"tungsten/internal/model"
 	"tungsten/internal/udpport"
 )
 
@@ -50,7 +50,7 @@ func loadDivert(path string, plan udpport.Plan) (*divertDriver, error) {
 	}
 	h, err := windows.LoadLibraryEx(path, 0, windows.LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
 	if err != nil {
-		return nil, errors.New("cannot load WinDivert library")
+		return nil, model.Problem("driverLoad")
 	}
 	d := &divertDriver{library: &windows.DLL{Handle: h}}
 	for name, target := range map[string]**windows.Proc{
@@ -62,7 +62,7 @@ func loadDivert(path string, plan udpport.Plan) (*divertDriver, error) {
 		p, e := d.library.FindProc(name)
 		if e != nil {
 			d.library.Release()
-			return nil, errors.New("incompatible WinDivert library")
+			return nil, model.Problem("driverIncompatible")
 		}
 		*target = p
 	}
@@ -71,7 +71,7 @@ func loadDivert(path string, plan udpport.Plan) (*divertDriver, error) {
 	d.sockets, err = d.openHandle(socketEvents, 3, 0x0001|0x0004)
 	if err != nil {
 		d.library.Release()
-		return nil, fmt.Errorf("open WinDivert socket events: %w", err)
+		return nil, model.WrapProblem("driverEvents", err)
 	}
 	// Non-initial fragments lack a TCP/UDP header. Include them so they cannot
 	// bypass the decision made for the first fragment.
@@ -79,7 +79,7 @@ func loadDivert(path string, plan udpport.Plan) (*divertDriver, error) {
 	if err != nil {
 		d.close.Call(uintptr(d.sockets))
 		d.library.Release()
-		return nil, fmt.Errorf("open WinDivert network capture: %w", err)
+		return nil, model.WrapProblem("driverCapture", err)
 	}
 	return d, nil
 }

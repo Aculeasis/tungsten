@@ -13,6 +13,7 @@ import (
 	"tungsten/internal/desktop"
 	"tungsten/internal/instance"
 	"tungsten/internal/ipc"
+	"tungsten/internal/locales"
 	"tungsten/internal/maintenance"
 	"tungsten/internal/model"
 	"tungsten/internal/service"
@@ -20,17 +21,17 @@ import (
 
 func main() {
 	if err := run(); err != nil {
-		desktop.Alert(err.Error())
+		desktop.Alert(locales.ErrorText(err, "auto"))
 		os.Exit(1)
 	}
 }
 func run() error {
-	local := flag.Bool("local", false, "open the local profile editor without a service")
-	login := flag.Bool("login", false, "launch at sign-in")
-	approve := flag.String("approve", "", "confirm profile scripts as an administrator")
+	local := flag.Bool("local", false, locales.Text("auto", "cli.local"))
+	login := flag.Bool("login", false, locales.Text("auto", "cli.login"))
+	approve := flag.String("approve", "", locales.Text("auto", "cli.approve"))
 	flag.Parse()
 	if flag.NArg() != 0 {
-		return errors.New("Неизвестный параметр запуска")
+		return model.Problem("launchArgument")
 	}
 	if *approve != "" {
 		return desktop.Approve(*approve)
@@ -77,7 +78,7 @@ func (b *backend) open(local bool) error {
 	b.do = b.remote
 	if _, e := ipc.ServiceStatus(); !errors.Is(e, windows.ERROR_SERVICE_DOES_NOT_EXIST) || maintenance.HasServiceFiles() {
 		if local {
-			return errors.New("Используйте Tungsten без --local, пока служба установлена")
+			return model.Problem("localInstalled")
 		}
 		if maintenance.Inspect().Mismatch {
 			b.do = func(req model.Request) (json.RawMessage, error) {
@@ -91,12 +92,12 @@ func (b *backend) open(local bool) error {
 	}
 	dir, lock, e := maintenance.OpenOffline()
 	if e != nil {
-		return errors.New("Хранилище профилей недоступно. Если служба установлена, запустите Tungsten без --local")
+		return model.Problem("offlineStore")
 	}
 	m, e := service.New(dir, "", true)
 	if e != nil {
 		lock.Close()
-		return errors.New("Не удалось прочитать профили Tungsten")
+		return model.Problem("readProfiles")
 	}
 	b.local = m
 	b.lock = lock

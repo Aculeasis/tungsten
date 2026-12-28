@@ -16,6 +16,7 @@ import (
 
 	"tungsten/internal/instance"
 	"tungsten/internal/ipc"
+	"tungsten/internal/locales"
 	"tungsten/internal/model"
 	"tungsten/internal/release"
 )
@@ -146,7 +147,7 @@ func (u *updateManager) save() error {
 		return e
 	}
 	if len(b) > maxUpdateState {
-		return errors.New("update cache exceeds size limit")
+		return model.Problem("updateCacheLimit")
 	}
 	f, e := os.CreateTemp(filepath.Dir(u.file), "update-*.tmp")
 	if e != nil {
@@ -396,7 +397,7 @@ func (u *updateManager) check(manual bool) {
 					u.state.Notified = r.Tag
 					u.app.post(func() {
 						if tr := u.app.tray; tr != nil {
-							text := u.app.lang("Доступна новая версия Tungsten ", "Tungsten update available ") + r.Version()
+							text := locales.Format(u.app.last.Settings.Language, "tray.update", r.Version())
 							go tr.Notify(text)
 						}
 					})

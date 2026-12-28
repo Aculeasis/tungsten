@@ -57,7 +57,7 @@ type Profile struct {
 	Source   string            `json:"source"`
 	Fields   map[string]string `json:"fields"`
 	Options  Options           `json:"options"`
-	Warnings []string          `json:"warnings,omitempty"`
+	Warnings []*UserError      `json:"warnings,omitempty"`
 	Native   string            `json:"-"`
 	// Inactive Xray form controls for the editor. Derived from Source on
 	// read and preview, never used as input when rendering edits.

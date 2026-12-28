@@ -17,26 +17,28 @@ import (
 
 type Snapshot struct {
 	model.Link
-	State, Message string
-	Since          int64
-	Tx, Rx         uint64
+	State   string
+	Problem *model.UserError
+	Since   int64
+	Tx, Rx  uint64
 }
 
 type Session struct {
-	ctx            context.Context
-	cancel         context.CancelFunc
-	wg             bool
-	dial           func(context.Context, string, string) (net.Conn, error)
-	dialHTTPS      func(context.Context, string) (net.Conn, error)
-	latency        *http.Transport
-	shutdown       func()
-	once           sync.Once
-	mu             sync.RWMutex
-	state, message string
-	since          int64
-	tx, rx         atomic.Uint64
-	connected      atomic.Bool
-	measure        func() model.Link
+	ctx       context.Context
+	cancel    context.CancelFunc
+	wg        bool
+	dial      func(context.Context, string, string) (net.Conn, error)
+	dialHTTPS func(context.Context, string) (net.Conn, error)
+	latency   *http.Transport
+	shutdown  func()
+	once      sync.Once
+	mu        sync.RWMutex
+	state     string
+	problem   *model.UserError
+	since     int64
+	tx, rx    atomic.Uint64
+	connected atomic.Bool
+	measure   func() model.Link
 }
 
 func Validate(p model.Profile) error {
@@ -48,7 +50,7 @@ func Validate(p model.Profile) error {
 // since the service may change WG routes between validation and startup.
 func prepare(p model.Profile, port *udpport.Reservation) (func(*Session) error, error) {
 	if p.Native == "" {
-		return nil, errors.New("Требуется проверить несовместимые настройки профиля перед подключением")
+		return nil, model.Problem("reviewProfile")
 	}
 	switch p.Kind {
 	case "wg", "awg":
@@ -64,7 +66,7 @@ func prepare(p model.Profile, port *udpport.Reservation) (func(*Session) error, 
 		}
 		return func(s *Session) error { return s.openXray(cfg) }, nil
 	default:
-		return nil, errors.New("Неизвестный тип профиля")
+		return nil, model.Problem("unknownKind")
 	}
 }
 
@@ -96,7 +98,7 @@ func OpenWithTransport(parent context.Context, p model.Profile, port *udpport.Re
 	return s, nil
 }
 
-func (s *Session) transition(state, msg string) {
+func (s *Session) transition(state string, problem *model.UserError) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ctx.Err() != nil {
@@ -105,12 +107,12 @@ func (s *Session) transition(state, msg string) {
 	if s.state != state && state == "connected" {
 		s.since = time.Now().Unix()
 	}
-	s.state, s.message = state, msg
+	s.state, s.problem = state, problem
 	s.connected.Store(state == "connected")
 }
 func (s *Session) Snapshot() Snapshot {
 	s.mu.RLock()
-	v := Snapshot{State: s.state, Message: s.message, Since: s.since, Tx: s.tx.Load(), Rx: s.rx.Load()}
+	v := Snapshot{State: s.state, Problem: s.problem, Since: s.since, Tx: s.tx.Load(), Rx: s.rx.Load()}
 	s.mu.RUnlock()
 	if s.measure != nil && v.State == "connected" {
 		v.Link = s.measure()
@@ -134,7 +136,7 @@ func (s *Session) Dial(ctx context.Context, network, address string) (net.Conn, 
 		return nil, err
 	}
 	if network != "tcp" && network != "udp" {
-		return nil, errors.New("Поддерживаются только TCP и UDP")
+		return nil, model.Problem("tcpUDPOnly")
 	}
 	c, err := s.dial(ctx, network, address)
 	if err != nil {
@@ -153,7 +155,7 @@ func (c *counted) Read(p []byte) (int, error) {
 	if n > 0 {
 		c.s.rx.Add(uint64(n))
 		if !c.s.wg && !c.s.connected.Load() {
-			c.s.transition("connected", "")
+			c.s.transition("connected", nil)
 		}
 	}
 	return n, err

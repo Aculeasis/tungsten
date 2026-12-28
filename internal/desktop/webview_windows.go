@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/wailsapp/go-webview2/pkg/edge"
 	"tungsten/internal/instance"
+	"tungsten/internal/locales"
 	"tungsten/internal/model"
 )
 
@@ -23,9 +23,6 @@ var htmlPage string
 
 //go:embed web/style.css
 var stylesheet string
-
-//go:embed web/help.js
-var fieldHelp string
 
 //go:embed web/tooltips.js
 var tooltips string
@@ -46,7 +43,8 @@ const maxWindowMessage = 24 << 20
 // is part of the one-shot in-memory page instead.
 func document(kind, token string) string {
 	bridge := fmt.Sprintf("%s(%q,%q,%d,%d);", strings.TrimSpace(binding), token, kind, maxWindowMessage, model.MaxProfileBytes)
-	js := strings.Join([]string{bridge, fieldHelp, tooltips, maintenanceJS, javascript}, "\n")
+	i18n := fmt.Sprintf("const strings = %s, systemLanguage = %q;", locales.WebJSON(), locales.System())
+	js := strings.Join([]string{i18n, bridge, tooltips, maintenanceJS, javascript}, "\n")
 	js = strings.ReplaceAll(js, "\r\n", "\n")
 	h := sha256.Sum256([]byte(js))
 	page := strings.Replace(htmlPage, "script-src 'unsafe-inline'", "script-src 'sha256-"+base64.StdEncoding.EncodeToString(h[:])+"'", 1)
@@ -85,7 +83,7 @@ func (w *window) embed() error {
 	b := edge.NewChromium()
 	b.DataPath = w.app.cfg.CacheDir
 	b.AdditionalBrowserArgs = []string{"--disable-background-networking", "--disable-sync", "--no-first-run"}
-	b.SetErrorCallback(func(e error) { w.app.fail(fmt.Errorf("Ошибка WebView2. %w", e)) })
+	b.SetErrorCallback(func(e error) { w.app.fail(model.WrapProblem("webView", e)) })
 	b.SetGlobalPermission(edge.CoreWebView2PermissionStateDeny)
 	b.MessageCallback = func(msg string, _ *edge.ICoreWebView2, args *edge.ICoreWebView2WebMessageReceivedEventArgs) {
 		origin, e := args.GetSource()
@@ -98,11 +96,11 @@ func (w *window) embed() error {
 	}
 	b.ProcessFailedCallback = func(_ *edge.ICoreWebView2, _ *edge.ICoreWebView2ProcessFailedEventArgs) {
 		w.app.post(func() {
-			w.app.fail(errors.New("Процесс WebView2 остановлен. Откройте Tungsten заново"))
+			w.app.fail(model.Problem("webViewStopped"))
 		})
 	}
 	if !b.Embed(w.hwnd) {
-		return errors.New("Не удалось создать окно WebView2")
+		return model.Problem("webViewCreate")
 	}
 	w.browser = b
 	if controller := b.GetController().GetICoreWebView2Controller3(); controller != nil {
@@ -208,7 +206,7 @@ func (w *window) answer(id uint64, value json.RawMessage, e error) {
 	}
 	w.app.post(func() {
 		if w.browser != nil {
-			encoded, _ := json.Marshal(errorText(e, w.app.last.Settings.Language))
+			encoded, _ := json.Marshal(locales.ErrorText(e, w.app.last.Settings.Language))
 			js := fmt.Sprintf("window._wt%s?.(%d,%s,%s)", w.token, id, value, encoded)
 			w.browser.Eval(js)
 		}

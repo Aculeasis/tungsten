@@ -14,6 +14,7 @@ import (
 	xnet "github.com/xtls/xray-core/common/net"
 	xsession "github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
+	"tungsten/internal/model"
 )
 
 // Constrain the SYSTEM process to client connections. In particular it must
@@ -21,11 +22,11 @@ import (
 func parseXray(src string) (*core.Config, error) {
 	var root map[string]any
 	if json.Unmarshal([]byte(src), &root) != nil || len(root) != 1 {
-		return nil, errors.New("Для запуска требуется клиентский конфиг Xray с outbounds")
+		return nil, model.Problem("xrayOutbounds")
 	}
 	outs, _ := root["outbounds"].([]any)
 	if len(outs) == 0 {
-		return nil, errors.New("Не задан исходящий сервер Xray")
+		return nil, model.Problem("xrayServer")
 	}
 	for _, item := range outs {
 		out, _ := item.(map[string]any)
@@ -33,20 +34,20 @@ func parseXray(src string) (*core.Config, error) {
 		switch protocol {
 		case "vless", "vmess", "shadowsocks", "trojan", "socks":
 		default:
-			return nil, errors.New("Профиль содержит неподдерживаемый тип исходящего соединения")
+			return nil, model.Problem("xrayOutbound")
 		}
 		if !safeSettings(out, "", 0) {
-			return nil, errors.New("Локальные файлы и системные действия в настройках транспорта запрещены")
+			return nil, model.Problem("xrayLocal")
 		}
 	}
 	root["log"] = map[string]string{"loglevel": "none", "access": "none", "error": "none"}
 	data, err := json.Marshal(root)
 	if err != nil {
-		return nil, errors.New("Невозможно прочитать настройки Xray")
+		return nil, model.Problem("xrayRead")
 	}
 	cfg, err := core.LoadConfig("json", bytes.NewReader(data))
 	if err != nil || len(cfg.Inbound) > 0 || len(cfg.Outbound) == 0 {
-		return nil, errors.New("Xray отклонил параметры сервера или транспорта")
+		return nil, model.Problem("xrayRejected")
 	}
 	return cfg, nil
 }
@@ -115,7 +116,7 @@ func (s *Session) openXray(cfg *core.Config) error {
 	x, err := core.New(cfg)
 	if err != nil {
 		tracker.close()
-		return errors.New("Не удалось создать клиент Xray")
+		return model.Problem("xrayClient")
 	}
 	s.shutdown = func() {
 		if s.latency != nil {
@@ -125,12 +126,12 @@ func (s *Session) openXray(cfg *core.Config) error {
 		tracker.close()
 	}
 	if err = x.Start(); err != nil {
-		return errors.New("Xray не запустился")
+		return model.Problem("xrayStart")
 	}
 	s.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
 		ap, err := netip.ParseAddrPort(address)
 		if err != nil || ap.Port() == 0 {
-			return nil, errors.New("Неверное назначение")
+			return nil, model.Problem("invalidDestination")
 		}
 		dest := xnet.TCPDestination(xnet.IPAddress(ap.Addr().AsSlice()), xnet.Port(ap.Port()))
 		observer := &tcpFlow{tracker: tracker}
@@ -139,7 +140,7 @@ func (s *Session) openXray(cfg *core.Config) error {
 			dest.Network = xnet.Network_UDP
 			if header := udpHeader(envelope, ap.Addr()); header > 0 {
 				if header >= buf.Size {
-					return nil, errors.New("Заголовок UDP превышает размер буфера Xray")
+					return nil, model.Problem("xrayHeader")
 				}
 				maxUDP = buf.Size - header
 				if fixedFraming {
@@ -160,7 +161,7 @@ func (s *Session) openXray(cfg *core.Config) error {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			return nil, errors.New("Xray не смог открыть поток")
+			return nil, model.Problem("xrayStream")
 		}
 		return &xrayConn{Conn: conn, cancel: cancel, observer: observer, udp: network == "udp", maxUDP: maxUDP}, nil
 	}
@@ -181,7 +182,7 @@ func (s *Session) openXray(cfg *core.Config) error {
 		}
 		return &xrayConn{Conn: c, cancel: cancel}, nil
 	})
-	s.transition("ready", "")
+	s.transition("ready", nil)
 	return nil
 }
 
@@ -201,7 +202,7 @@ func (c *xrayConn) Write(p []byte) (int, error) {
 		return c.Conn.Write(p)
 	}
 	if c.maxUDP > 0 && len(p) > c.maxUDP {
-		return 0, errors.New("Датаграмма превышает предел буфера UDP Xray")
+		return 0, model.Problem("xrayDatagram")
 	}
 	writer, ok := c.Conn.(interface{ WriteMultiBuffer(buf.MultiBuffer) error })
 	if !ok {
@@ -241,13 +242,13 @@ func (s *Session) SubmitError(err error) {
 	msg := strings.ToLower(err.Error())
 	for _, part := range []string{"authentication failed", "invalid username or password", "no matching auth method", "failed to authenticate", "auth failed", "authentication rejected", "rejected userpass"} {
 		if strings.Contains(msg, part) {
-			s.transition("error", "Server rejected authentication")
+			s.transition("error", model.Problem("serverAuth"))
 			return
 		}
 	}
 	for _, part := range []string{"failed to find an available destination", "failed to dial to ", "certificate signed by unknown authority", "certificate has expired"} {
 		if strings.Contains(msg, part) {
-			s.transition("error", "Profile server unreachable")
+			s.transition("error", model.Problem("serverUnreachable"))
 			return
 		}
 	}

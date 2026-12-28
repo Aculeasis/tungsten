@@ -1,7 +1,6 @@
 package service
 
 import (
-	"errors"
 	"reflect"
 	"time"
 
@@ -12,7 +11,7 @@ import (
 // installed client. The named pipe, never the request, determines privilege.
 func (m *Manager) Call(req model.Request, elevated bool) (any, error) {
 	if elevated != (req.Method == "approvePreview" || req.Method == "approve") {
-		return nil, errors.New("Недостаточно прав для этой команды")
+		return nil, model.Problem("servicePermission")
 	}
 	switch req.Method {
 	case "state":
@@ -39,7 +38,7 @@ func (m *Manager) Call(req model.Request, elevated bool) (any, error) {
 		}
 		defer m.op.Unlock()
 		if m.closed || m.draining.Load() {
-			return nil, errors.New("Служба остановлена")
+			return nil, model.Problem("serviceStopped")
 		}
 		return m.updateRoute(req.ID)
 	case "updateDial":
@@ -65,7 +64,7 @@ func (m *Manager) Call(req model.Request, elevated bool) (any, error) {
 		m.dequeueStop(req.ID)
 	}
 	if m.closed || m.draining.Load() {
-		return nil, errors.New("Служба остановлена")
+		return nil, model.Problem("serviceStopped")
 	}
 	if m.recovery && !stopping {
 		if err := m.recoverStorage(); err != nil {
@@ -79,7 +78,9 @@ func (m *Manager) Call(req model.Request, elevated bool) (any, error) {
 			return nil, errNotFound
 		}
 		if elevated {
-			return approvePreview(*p)
+			preview, err := approvePreview(*p)
+			preview.Language = m.data.Settings.Language
+			return preview, err
 		}
 		return editableProfile(*p), nil
 	case "export", "exportAll":
@@ -140,6 +141,6 @@ func (m *Manager) Call(req model.Request, elevated bool) (any, error) {
 	case "import":
 		return m.importProfiles(req)
 	default:
-		return nil, errors.New("Неизвестная команда")
+		return nil, model.Problem("unknownCommand")
 	}
 }

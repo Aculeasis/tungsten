@@ -1,6 +1,6 @@
 // Field captions and profile toolbar icons are hover targets. Controls can expose the same
 // description to assistive technology without opening a popup on focus.
-function createTooltips(node, language) {
+function createTooltips(node, description) {
   const root = document.querySelector("#help");
   const topics = new Map();
   let anchor, visible, timer, capturing = false;
@@ -8,7 +8,7 @@ function createTooltips(node, language) {
   root.append(action);
 
   function describe(key, caption, control = caption) {
-    if (!Object.hasOwn(fieldHelp, key)) return caption;
+    if (!description(key)) return caption;
     let tip = topics.get(key);
     if (!tip) {
       tip = node("div", {id:"help-" + key, role:"tooltip", hidden:true});
@@ -24,7 +24,7 @@ function createTooltips(node, language) {
   function update(key, details = "") {
     const tip = topics.get(key);
     if (!tip) return;
-    const text = fieldHelp[key][language()] + details;
+    const text = description(key) + details;
     if (tip.textContent === text) return;
     tip.textContent = text;
     if (visible === tip) position(anchor, tip);

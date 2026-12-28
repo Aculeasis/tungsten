@@ -3,8 +3,6 @@
 package profile
 
 import (
-	"errors"
-	"fmt"
 	"reflect"
 	"strings"
 	"unicode/utf8"
@@ -46,15 +44,15 @@ func Parse(name, source string) (model.Profile, error) {
 
 func parse(name, source string, mode parseMode) (model.Profile, error) {
 	if len(source) > maxSource {
-		return model.Profile{}, errors.New("profile exceeds the size limit")
+		return model.Profile{}, model.Problem("profileTooLarge")
 	}
 	if !utf8.ValidString(source) || strings.ContainsRune(source, '\x00') {
-		return model.Profile{}, errors.New("profile must contain valid UTF-8 text")
+		return model.Profile{}, model.Problem("profileUTF8")
 	}
 	source = strings.TrimPrefix(source, "\ufeff")
 	trimmed := strings.TrimSpace(source)
 	if trimmed == "" {
-		return model.Profile{}, errors.New("empty profile")
+		return model.Profile{}, model.Problem("profileEmpty")
 	}
 	// Both formats can start with directives. Only a section header in the
 	// first non-comment line identifies a .conf file.
@@ -98,7 +96,7 @@ func Render(p model.Profile) (model.Profile, error) {
 			return model.Profile{}, err
 		}
 		if old.Kind != p.Kind {
-			return model.Profile{}, errors.New("changing profile type in the form requires a new profile")
+			return model.Profile{}, model.Problem("profileTypeChange")
 		}
 		if reflect.DeepEqual(old.Fields, p.Fields) && reflect.DeepEqual(old.Options, p.Options) {
 			old.ID = id
@@ -111,7 +109,7 @@ func Render(p model.Profile) (model.Profile, error) {
 	case "xray", "socks5":
 		p.Source, err = renderYAML(p, old)
 	default:
-		return model.Profile{}, errors.New("unknown profile type")
+		return model.Profile{}, model.Problem("profileUnknownType")
 	}
 	if err != nil {
 		return model.Profile{}, err
@@ -138,8 +136,8 @@ func joinList(v []string) string { return strings.Join(v, ", ") }
 
 func safeLine(s string) bool { return !strings.ContainsAny(s, "\r\n\x00") }
 
-func warning(p *model.Profile, format string, args ...any) {
-	p.Warnings = append(p.Warnings, fmt.Sprintf(format, args...))
+func warning(p *model.Profile, issue *model.UserError) {
+	p.Warnings = append(p.Warnings, issue)
 }
 
 func newProfile(name string) model.Profile {

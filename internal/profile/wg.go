@@ -3,9 +3,9 @@ package profile
 import (
 	"encoding/base64"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"tungsten/internal/model"
@@ -95,13 +95,13 @@ func readINI(source string) (*iniDocument, error) {
 		switch iniHeader(line) {
 		case "Interface":
 			if section != "" {
-				return nil, errors.New("duplicate or misplaced [Interface]")
+				return nil, model.Problem("profileInterfaceSection")
 			}
 			section = "Interface"
 			continue
 		case "Peer":
 			if section == "" {
-				return nil, errors.New("[Peer] must follow [Interface]")
+				return nil, model.Problem("profilePeerOrder")
 			}
 			section = "Peer"
 			if doc.peers == 0 {
@@ -121,15 +121,15 @@ func readINI(source string) (*iniDocument, error) {
 			continue
 		}
 		if section == "" || strings.HasPrefix(line, "[") {
-			return nil, errors.New("invalid or unsupported section in .conf")
+			return nil, model.Problem("profileConfSection")
 		}
 		key, value, ok := strings.Cut(line, "=")
 		if !ok {
-			return nil, fmt.Errorf("invalid .conf syntax at line %d", i+1)
+			return nil, model.Problem("profileConfSyntax", strconv.Itoa(i+1))
 		}
 		key = strings.TrimSpace(key)
 		if key == "" || !safeLine(key) || strings.ContainsAny(key, " #[]\t") {
-			return nil, fmt.Errorf("invalid .conf key at line %d", i+1)
+			return nil, model.Problem("profileConfKey", strconv.Itoa(i+1))
 		}
 		// Script text may contain shell comments or quoted '#'. Preserve it
 		// exactly for the local approval mechanism.
@@ -163,7 +163,7 @@ func parseWG(name, source string, mode parseMode) (model.Profile, error) {
 	// out of approval and execution until the user resolves it in text.
 	blocked := doc.duplicateScript != ""
 	if blocked {
-		warning(&p, "Repeated %s in [Interface]. Keep one value in text mode before connecting", doc.duplicateScript)
+		warning(&p, model.Problem("profileRepeatedScript", doc.duplicateScript))
 	}
 	declaredKind := ""
 	seen := map[string]bool{}
@@ -176,7 +176,7 @@ func parseWG(name, source string, mode parseMode) (model.Profile, error) {
 		}
 		canon := e.formKey(key)
 		if canon == "" {
-			warning(&p, "Unsupported field %s in [%s] at line %d", e.key, e.section, e.line+1)
+			warning(&p, model.Problem("profileUnsupportedField", e.section, strconv.Itoa(e.line+1)))
 			blocked = true
 			continue
 		}
@@ -188,7 +188,7 @@ func parseWG(name, source string, mode parseMode) (model.Profile, error) {
 		}
 		if canon == "Kind" {
 			if e.section != "Interface" || (e.value != "wg" && e.value != "awg") || declaredKind != "" {
-				return model.Profile{}, errors.New("invalid profile kind")
+				return model.Profile{}, model.Problem("profileKind")
 			}
 			declaredKind = e.value
 			continue
@@ -196,10 +196,10 @@ func parseWG(name, source string, mode parseMode) (model.Profile, error) {
 		if optionKeys[key] != "" && key != "allowedips" {
 			section := optionSection(canon)
 			if e.section != section {
-				return model.Profile{}, fmt.Errorf("%s must be in [%s]", canon, section)
+				return model.Profile{}, model.Problem("profileSectionField", canon, section)
 			}
 			if section == "Interface" && seen[key] {
-				return model.Profile{}, fmt.Errorf("duplicate %s", canon)
+				return model.Profile{}, model.Problem("profileDuplicateField", canon)
 			}
 			seen[key] = true
 			if err := readOption(&p.Options, canon, e.value); err != nil {
@@ -219,7 +219,7 @@ func parseWG(name, source string, mode parseMode) (model.Profile, error) {
 			if e.section == "Interface" || peers <= 1 {
 				p.Fields[canon] = e.value
 			}
-			warning(&p, "%s is not applied in transparent mode", canon)
+			warning(&p, model.Problem("profileTransparentMode", canon))
 			if !neutral {
 				blocked = true
 			}
@@ -238,7 +238,7 @@ func parseWG(name, source string, mode parseMode) (model.Profile, error) {
 		} else {
 			identity := fmt.Sprintf("%d:%s", e.sectionIndex, key)
 			if seen[identity] {
-				return model.Profile{}, fmt.Errorf("duplicate %s in [%s]", canon, e.section)
+				return model.Profile{}, model.Problem("profileDuplicateInSection", canon, e.section)
 			}
 			seen[identity] = true
 			if e.section == "Interface" || peers <= 1 {
@@ -256,7 +256,7 @@ func parseWG(name, source string, mode parseMode) (model.Profile, error) {
 			// imported hexadecimal representation in Source and Fields.
 			key, err := hex.DecodeString(nativeValue)
 			if err != nil {
-				return model.Profile{}, errors.New("invalid header protection key")
+				return model.Profile{}, model.Problem("profileHeaderKey")
 			}
 			nativeValue = base64.StdEncoding.EncodeToString(key)
 		}
@@ -265,7 +265,7 @@ func parseWG(name, source string, mode parseMode) (model.Profile, error) {
 			case "true", "false", "1", "0", "t", "f", "on", "off", "yes", "no":
 			default:
 				// The wrapper otherwise silently converts unknown values to off.
-				return model.Profile{}, fmt.Errorf("invalid %s", canon)
+				return model.Profile{}, model.Problem("profileField", canon)
 			}
 		}
 		if lastSection != e.sectionIndex {
@@ -278,18 +278,18 @@ func parseWG(name, source string, mode parseMode) (model.Profile, error) {
 		p.Fields[field] = joinList(values)
 	}
 	if declaredKind == "wg" && p.Kind == "awg" {
-		return model.Profile{}, errors.New("WireGuard kind conflicts with AmneziaWG fields")
+		return model.Profile{}, model.Problem("profileWireGuardConflict")
 	}
 	if declaredKind == "awg" {
 		p.Kind = "awg"
 	}
 	if peers > 1 {
-		warning(&p, "Multiple peers: the form cannot safely edit this profile")
+		warning(&p, model.Problem("profileMultiplePeers"))
 		for _, e := range doc.entries {
 			switch strings.ToLower(e.key) {
 			case "allowedapps", "disallowedapps", "disallowedips":
 				blocked = true
-				warning(&p, "Peer-specific routing rules cannot be combined safely")
+				warning(&p, model.Problem("profilePeerRules"))
 			}
 		}
 	}
@@ -298,10 +298,10 @@ func parseWG(name, source string, mode parseMode) (model.Profile, error) {
 			return model.Profile{}, model.Problem("networksRequired")
 		}
 		blocked = true
-		warning(&p, "Every peer must have AllowedIPs configured")
+		warning(&p, model.Problem("profilePeerAllowedIPs"))
 	}
 	if _, err := wgconf.Parse(native.String()); err != nil {
-		return model.Profile{}, errors.New("invalid WireGuard or AmneziaWG configuration")
+		return model.Profile{}, model.Problem("profileWireGuardConfig")
 	}
 	if !blocked {
 		p.Native = native.String()
@@ -343,13 +343,13 @@ func editINI(source string, edits []iniEdit) (string, error) {
 		return "", err
 	}
 	if doc.peers > 1 {
-		return "", errors.New("multiple peers require text editing")
+		return "", model.Problem("profilePeersText")
 	}
 	lines := doc.lines
 	byKey := make(map[string]*iniEdit, len(edits))
 	for i := range edits {
 		if doc.duplicateScript != "" && scripts[strings.ToLower(edits[i].key)] != "" {
-			return "", fmt.Errorf("resolve repeated %s in text mode before changing scripts", doc.duplicateScript)
+			return "", model.Problem("profileDuplicateScript", doc.duplicateScript)
 		}
 		byKey[edits[i].key] = &edits[i]
 	}
@@ -387,7 +387,7 @@ func editINI(source string, edits []iniEdit) (string, error) {
 			continue
 		}
 		if edit.section == "Peer" && doc.peers == 0 {
-			return "", errors.New("missing [Peer] section")
+			return "", model.Problem("profileMissingPeer")
 		}
 		add[edit.section] = append(add[edit.section], edit.text())
 	}
@@ -446,13 +446,13 @@ func renderWG(p, old model.Profile) (string, error) {
 			continue
 		}
 		if !safeLine(value) || strings.Contains(value, "#") && scripts[strings.ToLower(field.key)] == "" {
-			return "", fmt.Errorf("%s cannot be represented in .conf", field.key)
+			return "", model.Problem("profileConfField", field.key)
 		}
 		field.value = value
 		updates = append(updates, field)
 	}
 	if known != len(p.Fields) {
-		return "", errors.New("unknown form field")
+		return "", model.Problem("profileUnknownField")
 	}
 	if p.Kind == "awg" {
 		// An explicit marker preserves the selected engine type even when
@@ -472,7 +472,7 @@ func renderWG(p, old model.Profile) (string, error) {
 		}
 		for _, item := range list.current {
 			if item == "" || strings.TrimSpace(item) != item || !safeLine(item) || !list.paths && strings.ContainsAny(item, ",#") {
-				return "", errors.New("rule cannot be represented in .conf")
+				return "", model.Problem("profileConfRule")
 			}
 		}
 	}

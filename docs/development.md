@@ -37,6 +37,8 @@ To compare relay latency, run `go test -mod=readonly ./internal/packet -run '^$'
 
 ## Window checks
 
+Edit both [locale catalogs](../internal/locales/) together. Use the same key with `locales.Text` in Go and `t` in WebView2. Field descriptions use `help.` keys. For a service error or profile warning, pass the code without `error.` to `model.Problem` and provide plain string arguments for the translation's `%s` placeholders. Never include secrets in those arguments. Run `go test -mod=readonly ./internal/locales` to check key parity, duplicate keys and placeholder order. Package builds run this check automatically.
+
 The JavaScript tests use Node.js and its built-in test runner. The native check needs the WebView2 Runtime and an interactive desktop.
 
 ```powershell

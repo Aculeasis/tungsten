@@ -9,14 +9,14 @@
  }
  Object.defineProperty(window,"wtWindow",{value:kind});
  Object.defineProperty(window,"wt",{value:(method,params={})=>new Promise((resolve,reject)=>{
-  const ru=document.documentElement.lang==="ru";
+  const messages=strings[document.documentElement.lang] || strings[systemLanguage];
   // A native exit waits for _confirm even when every normal slot is busy.
-  if(pending.size>=(method==="_confirm"?33:32)) throw new Error(ru?"Дождитесь завершения операции":"Please wait");
+  if(pending.size>=(method==="_confirm"?33:32)) throw new Error(messages["bridge.busy"]);
   if(typeof params?.profile?.source==="string" && tooLarge(params.profile.source,maxProfile))
-   throw new Error(ru?"Размер профиля не должен превышать 256 КБ.":"A profile can be up to 256 KB.");
+   throw new Error(messages["bridge.profileTooLarge"]);
   const id=++serial;
   const message=JSON.stringify({token,id,method,params});
-  if(tooLarge(message,maxMessage)) throw new Error(ru?"Слишком большой объём данных.":"The request is too large.");
+  if(tooLarge(message,maxMessage)) throw new Error(messages["bridge.requestTooLarge"]);
   pending.set(id,{resolve,reject});
   try {window.chrome.webview.postMessage(message)}
   catch(e){pending.delete(id);reject(e)}

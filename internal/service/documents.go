@@ -3,8 +3,6 @@ package service
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
-	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -132,7 +130,7 @@ func (m *Manager) change(id, name, kind string) (any, error) {
 	}
 	p := d.Profiles[i]
 	if kind != "duplicate" && m.sessions[id] != nil {
-		return nil, errors.New("Сначала отключите профиль")
+		return nil, model.Problem("disconnectFirst")
 	}
 	switch kind {
 	case "delete":
@@ -165,7 +163,7 @@ func (m *Manager) change(id, name, kind string) (any, error) {
 		}
 		d.Profiles = append(d.Profiles, p)
 	default:
-		return nil, errors.New("Неизвестная операция")
+		return nil, model.Problem("unknownOperation")
 	}
 	if err := m.commit(d); err != nil {
 		return nil, err
@@ -188,7 +186,7 @@ func parseInput(p model.Profile, mode string, backup bool) (model.Profile, error
 	var q model.Profile
 	var e error
 	if len(p.Source) > model.MaxProfileBytes {
-		return q, errors.New("Превышен размер профиля 256 КБ")
+		return q, model.Problem("documentSize")
 	}
 	switch mode {
 	case "text":
@@ -205,13 +203,13 @@ func parseInput(p model.Profile, mode string, backup bool) (model.Profile, error
 	case "form":
 		q, e = profile.Render(p)
 	default:
-		e = errors.New("Выберите форму или редактирование текста")
+		e = model.Problem("documentMode")
 	}
 	if e != nil {
 		return q, e
 	}
 	if len(q.Source) > model.MaxProfileBytes {
-		return q, errors.New("Превышен размер профиля 256 КБ")
+		return q, model.Problem("documentSize")
 	}
 	q.ID = p.ID
 	if q.Native != "" {
@@ -234,7 +232,7 @@ func parseInput(p model.Profile, mode string, backup bool) (model.Profile, error
 	if ts := q.Fields["ScriptExecTimeout"]; ts != "" {
 		n, e := strconv.Atoi(ts)
 		if e != nil || n < 1 || n > 600 {
-			return q, errors.New("Укажите тайм-аут от 1 до 600 секунд")
+			return q, model.Problem("scriptTimeout")
 		}
 	}
 	return q, nil
@@ -287,7 +285,7 @@ func (m *Manager) save(req model.Request) (model.Profile, error) {
 	delete(m.problems, p.ID)
 	if active && req.Reconnect {
 		if e = m.activate(prepared, policy, false); e != nil {
-			return p, fmt.Errorf("Изменения записаны. %w", e)
+			return p, model.WrapProblem("changesSaved", e)
 		}
 	}
 	return editableProfile(p), nil
@@ -336,7 +334,7 @@ func (m *Manager) update(s model.Settings) error {
 	d.Settings = s
 	if !s.MultiConnect {
 		if len(m.sessions) > 1 {
-			return errors.New("Сначала оставьте не более одного активного подключения")
+			return model.Problem("singleConnection")
 		}
 		for id := range m.sessions {
 			d.Selected = id

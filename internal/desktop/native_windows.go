@@ -3,7 +3,6 @@
 package desktop
 
 import (
-	"errors"
 	"runtime"
 	"strconv"
 	"strings"
@@ -376,7 +375,7 @@ func (w *window) action(action string) error {
 		if code := dragCode(w.kind, action); code != 0 {
 			w.drag(code)
 		} else {
-			return errors.New("Неизвестная команда окна")
+			return errCommand
 		}
 	}
 	return nil

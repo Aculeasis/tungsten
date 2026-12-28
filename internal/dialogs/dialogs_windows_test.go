@@ -48,11 +48,11 @@ func TestFolderDialogOptions(t *testing.T) {
 
 func TestFileFilters(t *testing.T) {
 	for _, lang := range []struct {
-		pick          Localize
+		pick          string
 		profiles, all string
 	}{
-		{func(ru, en string) string { return ru }, "Профили и архивы", "Все файлы"},
-		{func(ru, en string) string { return en }, "Profiles and archives", "All files"},
+		{"ru", "Профили и архивы", "Все файлы"},
+		{"en", "Profiles and archives", "All files"},
 	} {
 		want := lang.all + "\x00*.*\x00\x00"
 		if got := string(utf16.Decode(fileFilter(false, lang.pick))); got != want {

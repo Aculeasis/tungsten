@@ -23,8 +23,17 @@ func TestJournalUsesEnglishWithRussianSettings(t *testing.T) {
 	dummy.snap.State = "connected"
 	m.tick(a.last.Add(time.Second))
 	dummy.snap.State = "error"
-	dummy.snap.Message = "Profile server unreachable"
+	dummy.snap.Problem = model.Problem("serverUnreachable")
 	m.tick(a.last.Add(time.Second))
+	if got := m.state(false).Profiles[0]; got.Problem == nil || got.Problem.Code != "serverUnreachable" || got.Error != "" {
+		t.Fatal("live profile error must reach the client as a code")
+	}
+	revision := m.state(false).Revision
+	dummy.snap.Problem = model.Problem("serverUnreachable")
+	m.tick(a.last.Add(time.Second))
+	if m.state(false).Revision != revision {
+		t.Fatal("repeated error forced a full snapshot")
+	}
 	m.tick(a.next.Add(time.Second))
 	must(t, m, model.Request{Method: "stop", ID: p.ID})
 	var got []string

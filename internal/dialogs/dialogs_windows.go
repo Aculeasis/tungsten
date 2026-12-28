@@ -12,6 +12,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"tungsten/internal/locales"
 	"tungsten/internal/model"
 )
 
@@ -80,7 +81,7 @@ func selectedPaths(buf []uint16) ([]string, error) {
 			i++
 		}
 		if i == len(buf) {
-			return nil, errors.New("Некорректный ответ диалога")
+			return nil, model.Problem("dialogResponse")
 		}
 		parts = append(parts, windows.UTF16ToString(buf[:i]))
 		buf = buf[i+1:]
@@ -91,25 +92,22 @@ func selectedPaths(buf []uint16) ([]string, error) {
 	out := make([]string, 0, len(parts)-1)
 	for _, name := range parts[1:] {
 		if filepath.Base(name) != name || name == "." || name == ".." {
-			return nil, errors.New("Некорректный путь в ответе диалога")
+			return nil, model.Problem("dialogPath")
 		}
 		out = append(out, filepath.Join(parts[0], name))
 	}
 	return out, nil
 }
 
-// Localize selects the label in the current desktop language.
-type Localize func(ru, en string) string
-
-func fileFilter(profiles bool, lang Localize) []uint16 {
-	all := lang("Все файлы", "All files") + "\x00*.*\x00"
+func fileFilter(profiles bool, lang string) []uint16 {
+	all := locales.Text(lang, "dialog.allFiles") + "\x00*.*\x00"
 	if profiles {
-		return wide(lang("Профили и архивы", "Profiles and archives") + "\x00*.conf;*.yaml;*.yml;*.json;*.zip;*.txt\x00" + all)
+		return wide(locales.Text(lang, "dialog.profiles") + "\x00*.conf;*.yaml;*.yml;*.json;*.zip;*.txt\x00" + all)
 	}
 	return wide(all)
 }
 
-func fileDialog(hwnd uintptr, save, multi bool, initial string, lang Localize) ([]string, error) {
+func fileDialog(hwnd uintptr, save, multi bool, initial string, lang string) ([]string, error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	filter := fileFilter(multi, lang)
@@ -121,7 +119,7 @@ func fileDialog(hwnd uintptr, save, multi bool, initial string, lang Localize) (
 	if initial != "" {
 		v := wide(initial)
 		if len(v) > len(buf) {
-			return nil, errors.New(lang("Слишком длинное имя файла", "The filename is too long."))
+			return nil, errors.New(locales.Text(lang, "dialog.nameTooLong"))
 		}
 		copy(buf, v)
 	}
@@ -154,13 +152,13 @@ func fileDialog(hwnd uintptr, save, multi bool, initial string, lang Localize) (
 		if code == 0 {
 			return nil, nil
 		}
-		return nil, fmt.Errorf(lang("Ошибка файлового диалога (0x%x)", "File dialog error (0x%x)"), code)
+		return nil, fmt.Errorf(locales.Text(lang, "dialog.fileError"), code)
 	}
 	return selectedPaths(buf)
 }
 
 // Only the common dialog runs on the UI thread. Cancellation returns nil, nil.
-func ChooseProfiles(hwnd uintptr, lang Localize) ([]string, error) {
+func ChooseProfiles(hwnd uintptr, lang string) ([]string, error) {
 	return fileDialog(hwnd, false, true, "", lang)
 }
 
@@ -222,19 +220,19 @@ func ReadProfiles(paths []string) ([]model.ImportFile, error) {
 
 // ChooseExport prompts for a destination. Only a basename may be suggested.
 // Cancellation returns an empty path.
-func ChooseExport(hwnd uintptr, file model.ImportFile, lang Localize) (string, error) {
+func ChooseExport(hwnd uintptr, file model.ImportFile, lang string) (string, error) {
 	if err := safeName(file.Name); err != nil {
 		return "", err
 	}
 	if len(file.Data) > model.MaxArchiveBytes {
-		return "", errors.New(lang("Слишком большой файл экспорта", "The export file is too large."))
+		return "", errors.New(locales.Text(lang, "dialog.exportSize"))
 	}
 	paths, err := fileDialog(hwnd, true, false, file.Name, lang)
 	if err != nil || len(paths) == 0 {
 		return "", err
 	}
 	if !strings.EqualFold(filepath.Ext(paths[0]), filepath.Ext(file.Name)) {
-		return "", errors.New(lang("Расширение выбранного файла не совпадает с форматом экспорта", "The file extension does not match the export format."))
+		return "", errors.New(locales.Text(lang, "dialog.exportType"))
 	}
 	return paths[0], nil
 }
@@ -268,7 +266,7 @@ func WriteExport(path string, data []byte) (err error) {
 }
 
 // Pick prompts for a file or directory. Cancellation returns an empty path.
-func Pick(hwnd uintptr, kind string, lang Localize) (string, error) {
+func Pick(hwnd uintptr, kind string, lang string) (string, error) {
 	if kind == "file" {
 		paths, err := fileDialog(hwnd, false, false, "", lang)
 		if err != nil || len(paths) == 0 {
@@ -277,18 +275,18 @@ func Pick(hwnd uintptr, kind string, lang Localize) (string, error) {
 		return paths[0], nil
 	}
 	if kind != "folder" {
-		return "", errors.New("Неизвестный тип выбора")
+		return "", model.Problem("dialogKind")
 	}
-	path, err := pickFolder(hwnd, lang("Выберите папку", "Select a folder"))
+	path, err := pickFolder(hwnd, locales.Text(lang, "dialog.folder"))
 	if err != nil {
-		return "", fmt.Errorf(lang("Ошибка выбора папки. %w", "Folder dialog error. %w"), err)
+		return "", fmt.Errorf(locales.Text(lang, "dialog.folderError"), err)
 	}
 	return path, nil
 }
 
 func apiError(op string, err error) error {
 	if err == nil || errors.Is(err, windows.ERROR_SUCCESS) {
-		return fmt.Errorf("%s: операция не выполнена", op)
+		return model.Problem("operationFailed", op)
 	}
 	return fmt.Errorf("%s: %w", op, err)
 }
@@ -297,10 +295,10 @@ func apiError(op string, err error) error {
 // Windows after SetClipboardData succeeds.
 func Clipboard(hwnd uintptr, text string) error {
 	if hwnd == 0 {
-		return errors.New("Для записи в буфер требуется окно")
+		return model.Problem("clipboardWindow")
 	}
 	if strings.ContainsRune(text, '\x00') || len(text) > maxClipboardBytes/2-1 {
-		return errors.New("Недопустимый размер текста буфера")
+		return model.Problem("clipboardSize")
 	}
 	units, err := windows.UTF16FromString(text)
 	if err != nil {
@@ -366,7 +364,7 @@ func ReadClipboard(hwnd uintptr) (string, error) {
 		return "", apiError("GlobalSize", callErr)
 	}
 	if size > maxClipboardBytes || size < 2 {
-		return "", errors.New("Текст буфера слишком велик или повреждён")
+		return "", model.Problem("clipboardInvalid")
 	}
 	ptr, _, callErr := globalLock.Call(mem)
 	if ptr == 0 {
@@ -381,7 +379,7 @@ func ReadClipboard(hwnd uintptr) (string, error) {
 			return windows.UTF16ToString(units[:i]), nil
 		}
 	}
-	return "", errors.New("Текст буфера повреждён")
+	return "", model.Problem("clipboardDamaged")
 }
 
 // Compare SIDs, not display names. An unreadable token is never assumed
@@ -411,7 +409,7 @@ func (p *Process) owner(h windows.Handle, current *windows.Tokenuser, names map[
 func ListProcesses() ([]Process, error) {
 	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
-		return nil, fmt.Errorf("Не удалось получить список процессов: %w", err)
+		return nil, model.WrapProblem("processSnapshot", err)
 	}
 	defer windows.CloseHandle(snapshot)
 	entry := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
@@ -420,7 +418,7 @@ func ListProcesses() ([]Process, error) {
 		return []Process{}, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("Не удалось прочитать список процессов: %w", err)
+		return nil, model.WrapProblem("processList", err)
 	}
 	out := make([]Process, 0, 128)
 	current, _ := windows.GetCurrentProcessToken().GetTokenUser()
@@ -445,7 +443,7 @@ func ListProcesses() ([]Process, error) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("Не удалось прочитать список процессов: %w", err)
+			return nil, model.WrapProblem("processList", err)
 		}
 	}
 	return out, nil

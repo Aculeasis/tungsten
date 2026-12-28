@@ -294,6 +294,7 @@ try {
         Invoke-GoTool test @flags -count=1 ./...
         Invoke-GoTool vet @flags ./...
     } else {
+        Invoke-GoTool test @flags -count=1 ./internal/locales
         Invoke-GoTool test @flags -count=1 -run '^(TestWGMeasurements|TestWGAdaptiveMTU|TestPackagedFilters)$' ./internal/engine ./internal/packet
     }
     $flags += @('-trimpath','-buildvcs=false')

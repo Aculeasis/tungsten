@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"tungsten/internal/instance"
+	"tungsten/internal/locales"
 	"tungsten/internal/model"
 )
 
@@ -36,19 +37,9 @@ func selectedExit(st model.State) model.ExternalIP {
 	return model.ExternalIP{}
 }
 
-func languageFor(setting string, systemLang uint16) string {
-	if setting == "ru" || setting == "en" {
-		return setting
-	}
-	if systemLang&0x3ff == 0x19 {
-		return "ru"
-	}
-	return "en"
-}
-
-func summarize(st model.State, systemLang uint16) snapshot {
+func summarize(st model.State) snapshot {
 	s := snapshot{
-		theme: st.Settings.Theme, language: languageFor(st.Settings.Language, systemLang),
+		theme: st.Settings.Theme, language: locales.Resolve(st.Settings.Language),
 		notify: st.Settings.Notifications, online: st.Online, profiles: make([]profile, 0, len(st.Profiles)),
 	}
 	s.selected, s.multi, s.exit = st.Selected, st.Settings.MultiConnect, selectedExit(st)
@@ -57,11 +48,11 @@ func summarize(st model.State, systemLang uint16) snapshot {
 	}
 	return s
 }
-func (s snapshot) matches(st model.State, systemLang uint16) bool {
+func (s snapshot) matches(st model.State) bool {
 	if s.theme != st.Settings.Theme || s.selected != st.Selected || s.multi != st.Settings.MultiConnect || s.exit != selectedExit(st) {
 		return false
 	}
-	if s.online != st.Online || s.notify != st.Settings.Notifications || s.language != languageFor(st.Settings.Language, systemLang) || len(s.profiles) != len(st.Profiles) {
+	if s.online != st.Online || s.notify != st.Settings.Notifications || s.language != locales.Resolve(st.Settings.Language) || len(s.profiles) != len(st.Profiles) {
 		return false
 	}
 	for i, p := range st.Profiles {
@@ -85,15 +76,9 @@ func activeCount(s snapshot) int {
 
 func tooltip(s snapshot) string {
 	if !s.online {
-		if s.language == "ru" {
-			return instance.Name + " · Нет связи со службой"
-		}
-		return instance.Name + " · Service unavailable"
+		return instance.Name + " · " + locales.Text(s.language, "tray.offline")
 	}
-	label := "Active connections"
-	if s.language == "ru" {
-		label = "Активные подключения"
-	}
+	label := locales.Text(s.language, "tray.active")
 	tip := fmt.Sprintf("%s · %s: %d", instance.Name, label, activeCount(s))
 	if s.multi {
 		tip += fmt.Sprintf(" / %d", model.MaxActive)
@@ -120,17 +105,11 @@ func (item menuItem) nativeLabel() string {
 }
 
 func menuItems(s snapshot) []menuItem {
-	ru := s.language == "ru"
-	label := func(a, b string) string {
-		if ru {
-			return a
-		}
-		return b
-	}
+	label := func(key string) string { return locales.Text(s.language, key) }
 	items := []menuItem{
-		{label: label("Показать пульт", "Show control panel"), action: "show"},
-		{label: label("Параметры", "Preferences"), action: "settings"},
-		{label: label("Журналы", "Logs"), action: "logs"},
+		{label: label("tray.show"), action: "show"},
+		{label: label("settings"), action: "settings"},
+		{label: label("logs"), action: "logs"},
 	}
 	if len(s.profiles) > 0 {
 		count := activeCount(s)
@@ -145,25 +124,25 @@ func menuItems(s snapshot) []menuItem {
 			var verb string
 			switch {
 			case p.active:
-				verb, item.action = label("Отключить", "Disconnect"), "stop"
+				verb, item.action = label("disconnect"), "stop"
 				item.disabled = item.disabled || p.state == "stopping"
 			case !s.multi && p.id != s.selected:
-				verb, item.action = label("Выбрать", "Select"), "select"
+				verb, item.action = label("tray.select"), "select"
 				if count > 0 {
-					verb = label("Переключиться на", "Switch to")
+					verb = label("tray.switchTo")
 				}
 			default:
-				verb, item.action = label("Подключить", "Connect"), "start"
+				verb, item.action = label("connect"), "start"
 				item.disabled = item.disabled || count >= model.MaxActive
 			}
 			item.label = verb + " · " + name
 			items = append(items, item)
 		}
 		if s.multi && s.online && count > 0 {
-			items = append(items, menuItem{label: label("Отключить всё", "Disconnect all"), action: "stopAll"})
+			items = append(items, menuItem{label: label("tray.disconnectAll"), action: "stopAll"})
 		}
 	}
-	return append(items, menuItem{separator: true}, menuItem{label: label("Выход", "Quit"), action: "quit"})
+	return append(items, menuItem{separator: true}, menuItem{label: label("tray.quit"), action: "quit"})
 }
 
 // notification reports only a change of state, without disclosing a profile
@@ -183,20 +162,11 @@ func notification(previous, current snapshot, initialized bool) string {
 		}
 		switch p.state {
 		case "connected":
-			if current.language == "ru" {
-				return "Подключение установлено"
-			}
-			return "Connection established"
+			return locales.Text(current.language, "tray.established")
 		case "error":
-			if current.language == "ru" {
-				return "Ошибка подключения"
-			}
-			return "Connection error"
+			return locales.Text(current.language, "error")
 		case "off":
-			if current.language == "ru" {
-				return "Подключение отключено"
-			}
-			return "Connection disconnected"
+			return locales.Text(current.language, "tray.disconnected")
 		}
 	}
 	return ""

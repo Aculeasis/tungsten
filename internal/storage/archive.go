@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
-	"errors"
 	"io"
 	"os"
 	"path"
@@ -36,7 +35,7 @@ func SourceExtension(kind string) string {
 // a new local approval after import.
 func Export(d Data) ([]byte, error) {
 	if len(d.Profiles) > model.MaxProfilesPerImport {
-		return nil, errors.New("too many profiles")
+		return nil, model.Problem("archiveProfiles")
 	}
 	if !model.ValidProfileList(d.Settings.AutoProfiles) {
 		return nil, model.Problem("invalidArchiveProfiles")
@@ -48,7 +47,7 @@ func Export(d Data) ([]byte, error) {
 	add := func(name string, data []byte) error {
 		total += len(data)
 		if total > model.MaxArchiveBytes {
-			return errors.New("archive exceeds size limit")
+			return model.Problem("archiveSize")
 		}
 		w, err := zw.Create(name)
 		if err != nil {
@@ -60,11 +59,11 @@ func Export(d Data) ([]byte, error) {
 	for _, p := range d.Profiles {
 		key := p.NameKey()
 		if model.ValidProfileName(p.Name) != nil || !validID(p.ID) || byID[p.ID] != "" || names[key] {
-			return nil, errors.New("invalid or duplicate profile identity")
+			return nil, model.Problem("archiveIdentity")
 		}
 		parsed, err := profile.Parse(p.Name, p.Source)
 		if err != nil || parsed.Kind != p.Kind {
-			return nil, errors.New("invalid profile for export")
+			return nil, model.Problem("archiveExport")
 		}
 		// The relative path also identifies the startup selection after import,
 		// when local IDs change and a name may belong to several kinds.
@@ -79,7 +78,7 @@ func Export(d Data) ([]byte, error) {
 	for _, id := range d.Settings.AutoProfiles {
 		name, ok := byID[id]
 		if !ok {
-			return nil, errors.New("automatic profile is missing")
+			return nil, model.Problem("archiveAuto")
 		}
 		settings.AutoProfiles = append(settings.AutoProfiles, name)
 	}
@@ -95,7 +94,7 @@ func Export(d Data) ([]byte, error) {
 		return nil, err
 	}
 	if buf.Len() > model.MaxArchiveBytes {
-		return nil, errors.New("archive exceeds size limit")
+		return nil, model.Problem("archiveSize")
 	}
 	return buf.Bytes(), nil
 }
@@ -105,14 +104,14 @@ func Export(d Data) ([]byte, error) {
 // enables automatic startup and connections.
 func Unpack(b []byte) ([]model.ImportFile, *model.Settings, error) {
 	if len(b) > model.MaxArchiveBytes {
-		return nil, nil, errors.New("archive exceeds size limit")
+		return nil, nil, model.Problem("archiveSize")
 	}
 	zr, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
 	if err != nil {
-		return nil, nil, errors.New("invalid ZIP archive")
+		return nil, nil, model.Problem("archiveZip")
 	}
 	if len(zr.File) > model.MaxProfilesPerImport+1 {
-		return nil, nil, errors.New("too many archive entries")
+		return nil, nil, model.Problem("archiveEntries")
 	}
 	var files []model.ImportFile
 	var settings *model.Settings
@@ -125,24 +124,24 @@ func Unpack(b []byte) ([]model.ImportFile, *model.Settings, error) {
 		if !utf8.ValidString(n) || clean == "" || strings.ContainsAny(n, `\:`) ||
 			strings.HasPrefix(n, "/") || path.Clean(clean) != clean || clean == "." || clean == ".." ||
 			strings.HasPrefix(clean, "../") {
-			return nil, nil, errors.New("unsafe archive path")
+			return nil, nil, model.Problem("archivePath")
 		}
 		key := model.FoldName(clean)
 		if seen[key] {
-			return nil, nil, errors.New("duplicate archive path")
+			return nil, nil, model.Problem("archiveDuplicate")
 		}
 		seen[key] = true
 		if f.Flags&1 != 0 {
-			return nil, nil, errors.New("encrypted ZIP entries are unsupported")
+			return nil, nil, model.Problem("archiveEncrypted")
 		}
 		if f.FileInfo().IsDir() {
 			if f.Mode()&os.ModeType != os.ModeDir {
-				return nil, nil, errors.New("unsafe archive entry")
+				return nil, nil, model.Problem("archiveUnsafe")
 			}
 			continue
 		}
 		if !f.Mode().IsRegular() {
-			return nil, nil, errors.New("unsafe archive entry")
+			return nil, nil, model.Problem("archiveUnsafe")
 		}
 		limit := int64(model.MaxProfileBytes)
 		isSettings := n == settingsFile
@@ -150,22 +149,22 @@ func Unpack(b []byte) ([]model.ImportFile, *model.Settings, error) {
 			limit = maxIndexBytes
 		}
 		if f.UncompressedSize64 > uint64(limit) || f.UncompressedSize64 > uint64(model.MaxArchiveBytes-total) {
-			return nil, nil, errors.New("archive contents exceed size limit")
+			return nil, nil, model.Problem("archiveContents")
 		}
 		rc, err := f.Open()
 		if err != nil {
-			return nil, nil, errors.New("cannot read archive entry")
+			return nil, nil, model.Problem("archiveRead")
 		}
 		data, err := io.ReadAll(io.LimitReader(rc, limit+1))
 		closeErr := rc.Close()
 		if err != nil || closeErr != nil || uint64(len(data)) != f.UncompressedSize64 {
-			return nil, nil, errors.New("damaged archive entry")
+			return nil, nil, model.Problem("archiveDamaged")
 		}
 		total += int64(len(data))
 		if isSettings {
 			var envelope archiveSettings
 			if err := json.Unmarshal(data, &envelope); err != nil || envelope.Version != formatVersion || envelope.Settings == nil {
-				return nil, nil, errors.New("invalid Tungsten archive settings")
+				return nil, nil, model.Problem("archiveSettings")
 			}
 			s := envelope.Settings
 			restoreNetworks(s)
@@ -181,26 +180,26 @@ func Unpack(b []byte) ([]model.ImportFile, *model.Settings, error) {
 		}
 		ext := strings.ToLower(path.Ext(n))
 		if ext != ".conf" && ext != ".yaml" && ext != ".yml" && ext != ".json" {
-			return nil, nil, errors.New("unsupported archive file type")
+			return nil, nil, model.Problem("archiveFile")
 		}
 		base := strings.TrimSuffix(path.Base(n), path.Ext(n))
 		if model.ValidProfileName(base) != nil {
-			return nil, nil, errors.New("invalid profile name in archive")
+			return nil, nil, model.Problem("archiveName")
 		}
 		if len(files) >= model.MaxProfilesPerImport {
-			return nil, nil, errors.New("too many profiles")
+			return nil, nil, model.Problem("archiveProfiles")
 		}
 		files = append(files, model.ImportFile{Name: n, Data: data})
 	}
 	if len(files) == 0 && settings == nil {
-		return nil, nil, errors.New("archive contains no profiles")
+		return nil, nil, model.Problem("archiveEmpty")
 	}
 	if settings != nil {
 		for _, file := range files {
 			kind, ok := strings.CutPrefix(path.Dir(file.Name), "profiles/")
 			if !ok || (kind != "wg" && kind != "awg" && kind != "socks5" && kind != "xray") ||
 				path.Ext(file.Name) != SourceExtension(kind) {
-				return nil, nil, errors.New("invalid Tungsten archive layout")
+				return nil, nil, model.Problem("archiveLayout")
 			}
 		}
 		for _, name := range settings.AutoProfiles {

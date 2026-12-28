@@ -1,77 +1,13 @@
 // The native host owns update preferences and decides which operations
 // are available. The profile list supplies labels for the VPN selector.
-const maintenanceText = {
-  ru: {
-    appearance:"Внешний вид", updateBadge:"Обновить до",
-    service:"Служба", configureService:"Настроить службу", serviceTitle:"Служба Windows",
-    deployment:"Тип установки", portable:"Portable", setup:"Установленная версия", clientVersion:"Версия клиента",
-    serviceVersion:"Версия службы", serviceState:"Состояние", svc_running:"Работает", svc_stopped:"Остановлена",
-    buildMismatch:"Клиент и служба из разных сборок. Управление подключениями недоступно. Действующие туннели могут оставаться активными.",
-    svc_pending:"Изменение состояния…", svc_broken:"Требуется восстановление", svc_missing:"Не установлена",
-    svc_unknown:"Не удалось проверить", svc_install:"Установить службу", svc_start:"Запустить",
-    svc_restart:"Перезапустить", svc_upgrade:"Обновить службу", svc_remove:"Удалить службу", svc_repair:"Восстановить",
-    managedBySetup:"Службой управляет установщик Tungsten. Для восстановления запустите установщик повторно.",
-    needsService:"Установите службу для подключения туннелей. Профили и настройки сохранятся.",
-    removeService:"Подключения прервутся. Профили сохранятся, а разрешения на выполнение скриптов будут сброшены. Удалить службу?",
-    interruptService:"Активные подключения прервутся. Во время остановки службы трафик может идти напрямую. Продолжить?",
-    doingService:"Ожидание подтверждения и завершения операции…", maintenanceFailed:"Не удалось завершить операцию. Проверьте состояние службы.",
-    package:"Не удалось проверить файлы или права доступа. Распакуйте полный архив в отдельную папку.",
-    setupBusy:"Закройте другие экземпляры Tungsten и дождитесь завершения установки.",
-    ownerMismatch:"Хранилище принадлежит другому пользователю Windows.", olderVersion:"Откат службы на старую версию запрещён.",
-    recoveryRequired:"Восстановление не завершено. Резервные файлы оставлены для проверки администратором.",
-    cancelled:"Операция отменена.", setupFailed:"Установщик не запущен или запрос прав отменён.",
-    appUpdates:"Обновление приложения", updateChannel:"Канал обновлений", stable:"Стабильный", beta:"Бета",
-    updateInterval:"Проверять обновления", daily:"Ежедневно", weekly:"Раз в неделю", monthly:"Раз в 30 дней", never:"Только вручную",
-    updateNotifications:"Уведомлять о новых версиях в трее", nextCheck:"Следующая проверка", lastCheck:"Последняя проверка",
-    updateVPN:"Использовать VPN для обновлений", updateVPNProfile:"Профиль", updateVPNAuto:"Автоматически",
-    updateVPNMissing:"Профиль недоступен", vpnFailed:"Не удалось использовать выбранный VPN. Прямое соединение не включено.",
-    updateVia:"Через VPN",
-    checkUpdate:"Проверить обновления", checking:"Проверяем обновления…", current:"Установлена последняя версия.",
-    available:"Доступна версия", skipUpdate:"Пропустить версию", skipped:"Версия пропущена.", changes:"Что нового",
-    installUpdate:"Скачать и установить", openRelease:"Открыть релиз на GitHub", downloading:"Загрузка", launching:"Запуск установщика…",
-    failed:"Не удалось получить обновление с GitHub. Повторите попытку позже.", untrusted:"Проверка обновления не пройдена. Установка заблокирована.",
-    noKey:"В этой сборке нет ключа проверки. Скачайте установщик со страницы выпуска.", soon:"В ближайшее время",
-    updateQuestion:"После загрузки Tungsten закроется, а служба перезапустится. Подключения прервутся, и трафик может пойти напрямую. Продолжить?"
-  },
-  en: {
-    appearance:"Appearance", updateBadge:"Update to",
-    service:"Service", configureService:"Configure service", serviceTitle:"Windows service", deployment:"Installation",
-    portable:"Portable", setup:"Installed", clientVersion:"Client version", serviceVersion:"Service version", serviceState:"Status",
-    svc_running:"Running", svc_stopped:"Stopped", svc_pending:"Changing state…", svc_broken:"Repair required",
-    buildMismatch:"Client and service builds differ. Connection controls are unavailable. Existing tunnels may still be active.",
-    svc_missing:"Not installed", svc_unknown:"Unavailable", svc_install:"Install service", svc_start:"Start",
-    svc_restart:"Restart", svc_upgrade:"Update service", svc_remove:"Remove service", svc_repair:"Repair",
-    managedBySetup:"Tungsten Setup manages this service. Run Setup again to repair it.",
-    needsService:"Install the service to connect tunnels. Your profiles and settings will be kept.",
-    removeService:"Connections will stop. Profiles will be kept and script approvals will be cleared. Remove the service?",
-    interruptService:"Active connections will stop. Traffic may go directly through Windows while the service is down. Continue?",
-    doingService:"Waiting for approval and completion…", maintenanceFailed:"Operation failed. Check the service status.",
-    package:"Cannot verify files or permissions. Extract the full archive into a separate folder.",
-    setupBusy:"Close other instances of Tungsten and wait for Setup to finish.",
-    ownerMismatch:"The profile store belongs to another Windows user.", olderVersion:"Service downgrades are blocked.",
-    recoveryRequired:"Rollback incomplete. Backup files were retained for administrator review.",
-    cancelled:"Operation cancelled.", setupFailed:"Setup did not start or elevation was cancelled.",
-    appUpdates:"Application updates", updateChannel:"Update channel", stable:"Stable", beta:"Beta",
-    updateInterval:"Check for updates", daily:"Daily", weekly:"Weekly", monthly:"Every 30 days", never:"Manually only",
-    updateNotifications:"Show update notifications in the system tray", nextCheck:"Next check", lastCheck:"Last checked",
-    updateVPN:"Use VPN for updates", updateVPNProfile:"Profile", updateVPNAuto:"Automatic",
-    updateVPNMissing:"Profile unavailable", vpnFailed:"Could not use the selected VPN. No direct connection was attempted.",
-    updateVia:"Via VPN",
-    checkUpdate:"Check for updates", checking:"Checking for updates…", current:"Tungsten is up to date.",
-    available:"Version available", skipUpdate:"Skip this version", skipped:"Version skipped.", changes:"What’s new",
-    installUpdate:"Download and install", openRelease:"Open release on GitHub", downloading:"Downloading", launching:"Starting Setup…",
-    failed:"Could not get the update from GitHub. Try again later.", untrusted:"Update verification failed. Installation blocked.",
-    noKey:"This build has no verification key. Get the installer from the release page.", soon:"Shortly",
-    updateQuestion:"After the download, Tungsten will close and the service will restart. Connections will stop and traffic may go directly through Windows. Continue?"
-  }
-};
-
 function createMaintenance({node,replace,button,note,field,check,fold,call,run,confirm,modal,report,t,locale,refresh,save,navigate,connectionProfiles}) {
   let service={},updates={channel:"stable",interval:"daily",notify:true,vpn:false,vpnProfile:""},pending=false,serial=0;
   let loaded=false,saving=null,profileSignature="";
   const stamp = time => time ? new Date(time*1000).toLocaleString(locale()) : "—";
   const row = (label,value) => node("div",{class:"maintenance-row"},node("span",{class:"muted",text:t(label)}),value);
-  const localError = error => new Error(t(error?.message || "maintenanceFailed"));
+  // A failed service operation can also report a localized error from
+  // reopening the profile store. Only the first line is an operation code.
+  const localError = error => new Error((error?.message || "maintenanceFailed").replace(/^[^\n]+/,key=>t(key)));
   async function load() {
     const id=++serial;
     const result=await call("maintenance");

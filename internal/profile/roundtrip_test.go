@@ -20,7 +20,8 @@ func TestRepeatedWGScriptFieldsRequireTextRepair(t *testing.T) {
 		t.Run(v.field, func(t *testing.T) {
 			source := strings.Replace(wgFixture(), "# keep this comment", v.lines, 1)
 			p, err := Parse("Synthetic", source)
-			if err != nil || p.Source != source || p.Native != "" || !strings.Contains(strings.Join(p.Warnings, " "), v.field) {
+			if err != nil || p.Source != source || p.Native != "" || len(p.Warnings) != 1 ||
+				p.Warnings[0].Code != "profileRepeatedScript" || !reflect.DeepEqual(p.Warnings[0].Args, []string{v.field}) {
 				t.Fatal("expected a readable, blocked document with an actionable diagnostic", err)
 			}
 			for _, name := range strings.Fields(scriptNames) {

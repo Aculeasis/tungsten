@@ -7,11 +7,13 @@ const root=path.resolve(__dirname,"../../..");
 const out=path.join(root,".research","ui-check");
 fs.mkdirSync(out,{recursive:true});
 const web=path.join(root,"internal","desktop","web");
+const strings={en:require("../../locales/en.json"),ru:require("../../locales/ru.json")};
+const i18n=`const strings = ${JSON.stringify(strings).replaceAll("<","\\u003c")}, systemLanguage = "en";\n`;
 const product=process.argv.includes("--dev")?"Tungsten Dev":"Tungsten";
 const html=fs.readFileSync(path.join(web,"index.html"),"utf8")
   .replace("<!--PRODUCT-->",product)
   .replace("<!--CSS-->",() => fs.readFileSync(path.join(web,"style.css"),"utf8"))
-  .replace("<!--JS-->",() => ["help.js","tooltips.js","maintenance.js","app.js"].map(file =>
+  .replace("<!--JS-->",() => i18n+["tooltips.js","maintenance.js","app.js"].map(file =>
     fs.readFileSync(path.join(web,file),"utf8")).join("\n"));
 const installMock=mode => {
   const options=() => ({local:true,rules:{

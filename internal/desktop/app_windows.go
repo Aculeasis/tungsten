@@ -3,7 +3,6 @@ package desktop
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -13,6 +12,7 @@ import (
 	"golang.org/x/sys/windows"
 	"tungsten/internal/instance"
 	"tungsten/internal/ipc"
+	"tungsten/internal/locales"
 	"tungsten/internal/model"
 	"tungsten/internal/tray"
 )
@@ -92,7 +92,7 @@ func runClient(class string, open func() (Config, error)) error {
 		defer cfg.Close()
 	}
 	if cfg.Call == nil || cfg.CacheDir == "" {
-		return errors.New("Не задан источник профилей")
+		return model.Problem("profileSource")
 	}
 	user.NewProc("SetProcessDpiAwarenessContext").Call(^uintptr(3))
 	a := &Application{cfg: cfg, windows: map[uintptr]*window{}, class: class, title: title, done: make(chan struct{})}
@@ -114,7 +114,7 @@ func runClient(class string, open func() (Config, error)) error {
 	if cfg.Check == nil {
 		a.tray, e = tray.New(a.main.hwnd, a.icon, wmTray)
 		if e != nil {
-			return fmt.Errorf("Значок Tungsten недоступен. %w", e)
+			return model.WrapProblem("trayUnavailable", e)
 		}
 	}
 	if cfg.Installed && cfg.Check == nil {
@@ -140,7 +140,7 @@ func runClient(class string, open func() (Config, error)) error {
 	timer := time.AfterFunc(18*time.Second, func() {
 		a.post(func() {
 			if !a.main.ready {
-				a.fail(errors.New("Не удалось загрузить локальную страницу WebView2"))
+				a.fail(model.Problem("webViewPage"))
 			}
 		})
 	})
@@ -215,7 +215,10 @@ func (a *Application) quit() {
 	a.exiting = true
 	user.NewProc("PostQuitMessage").Call(0)
 }
-func (a *Application) fail(e error) { a.err = e; a.quit() }
+func (a *Application) fail(e error) {
+	a.err = errors.New(locales.ErrorText(e, a.last.Settings.Language))
+	a.quit()
+}
 
 // Schedule a bounded amount of work on the STA. Never send Go pointers
 // to the Windows message queue or run file IO on the browser callback.
@@ -252,7 +255,7 @@ func (a *Application) ui(fn func() error) error {
 	case e := <-result:
 		return e
 	case <-a.done:
-		return errors.New("Окно закрыто")
+		return model.Problem("windowClosed")
 	}
 }
 func (a *Application) openSettings(data json.RawMessage) error {
@@ -320,30 +323,42 @@ func (a *Application) snapshotFor(req model.Request) (json.RawMessage, error) {
 		}
 		// Never claim that a disconnected GUI knows which profiles are active.
 		reply.State = model.State{Settings: model.DefaultSettings(), Profiles: []model.Summary{}, Version: model.Version}
+		// Keep the tray and existing and newly opened windows in the same language.
+		if language := a.snapshot.st.Settings.Language; language != "" {
+			reply.Settings.Language = language
+		}
 		data, _ = json.Marshal(reply.State)
 	} else if json.Unmarshal(data, &reply) != nil {
-		return nil, errors.New("Некорректный ответ службы")
+		return nil, model.Problem("invalidResponse")
 	}
 	st := reply.State
-	// Routing errors belong to inactive profiles and arrive on full snapshots.
-	// Format them with the current client language, including after a switch.
+	// Only a full snapshot carries the language. Compact updates refer
+	// to its revision, including when another window changes the language.
+	profiles, language := st.Profiles, st.Settings.Language
+	if reply.Updates != nil {
+		if revision == "" || revision != st.Revision || len(reply.Updates) > model.MaxActive {
+			return nil, model.Problem("staleState")
+		}
+		profiles, language = reply.Updates, a.snapshot.st.Settings.Language
+	}
 	translated := false
-	for i := range st.Profiles {
-		p := &st.Profiles[i]
+	for i := range profiles {
+		p := &profiles[i]
 		if p.Problem != nil {
-			p.Error = errorText(p.Problem, st.Settings.Language)
+			p.Error = locales.ErrorText(p.Problem, language)
 			p.Problem = nil
 			translated = true
 		}
 	}
 	if translated {
-		data, e = json.Marshal(st)
+		if reply.Updates != nil {
+			data, e = json.Marshal(model.Updates{Revision: st.Revision, Updates: reply.Updates, Logs: st.Logs, LogRevision: st.LogRevision})
+		} else {
+			data, e = json.Marshal(st)
+		}
 		if e != nil {
 			return nil, e
 		}
-	}
-	if reply.Updates != nil && (revision == "" || revision != st.Revision || len(reply.Updates) > model.MaxActive) {
-		return nil, errors.New("Устаревший снимок службы")
 	}
 	if !logs {
 		a.snapshot.received = time.Now()
@@ -409,30 +424,30 @@ func (a *Application) trayAction(action, id string) {
 		}
 		args, _ := json.Marshal(map[string]string{"section": name})
 		if err := a.openSettings(args); err != nil {
-			Alert(err.Error())
+			Alert(locales.ErrorText(err, a.last.Settings.Language))
 		}
 	case "quit":
 		// The panel can be hidden or minimized. Keep it that way even
 		// when a disconnect decision is needed.
 		disconnect, proceed := trayExit(a.last, func() int32 {
-			return nativeDialog(a.main.hwnd, a.lang("Отключить активные подключения при выходе?", "Disconnect active connections when exiting?"), 0x123)
+			return nativeDialog(a.main.hwnd, a.lang("exitQuestion"), 0x123)
 		})
 		if proceed {
 			go func() {
 				if err := a.requestExit(disconnect); err != nil {
-					a.post(func() { Alert(err.Error()) })
+					a.post(func() { Alert(locales.ErrorText(err, a.last.Settings.Language)) })
 				}
 			}()
 		}
 	case "start", "stop", "stopAll", "select":
 		switching := (action == "select" || action == "start") && !a.last.Settings.MultiConnect && a.last.Selected != id && hasActive(a.last)
 		if (action == "stop" || action == "stopAll" || switching) && a.last.Settings.ConfirmDisconnect {
-			prompt := a.lang("Отключить выбранный профиль?", "Disconnect this profile?")
+			prompt := a.lang("disconnectQuestion")
 			if switching {
-				prompt = a.lang("Отключить текущий профиль и подключить выбранный?", "Disconnect the current profile and connect to the selected one?")
+				prompt = a.lang("switchQuestion")
 			}
 			if action == "stopAll" {
-				prompt = a.lang("Отключить все профили?", "Disconnect all profiles?")
+				prompt = a.lang("tray.disconnectAllQuestion")
 			}
 			if nativeDialog(a.main.hwnd, prompt, 0x124) != 6 {
 				return
@@ -443,7 +458,7 @@ func (a *Application) trayAction(action, id string) {
 			a.changed()
 			a.post(func() {
 				if err != nil {
-					Alert(errorText(err, a.last.Settings.Language))
+					Alert(locales.ErrorText(err, a.last.Settings.Language))
 				}
 				a.refreshVisible(nil)
 			})
@@ -485,21 +500,9 @@ func (a *Application) requestExit(disconnect bool) error {
 	return err
 }
 
-func (a *Application) lang(ru, en string) string {
-	return localized(a.last.Settings.Language, ru, en)
-}
-
-func localized(setting, ru, en string) string {
-	if setting == "en" {
-		return en
-	}
-	if setting != "ru" {
-		language, _, _ := kernel.NewProc("GetUserDefaultUILanguage").Call()
-		if language&0x3ff != 0x19 {
-			return en
-		}
-	}
-	return ru
+// lang uses the most recent snapshot applied on the UI thread.
+func (a *Application) lang(key string) string {
+	return locales.Text(a.last.Settings.Language, key)
 }
 
 // Keep Preferences locked from the final draft check until stopAll or the
@@ -508,7 +511,7 @@ func (a *Application) confirmExit(prepare func() error) (bool, error) {
 	reply := make(chan bool, 1)
 	e := a.ui(func() error {
 		if a.exitApproved || a.response != nil {
-			return errors.New("Дождитесь завершения предыдущего действия")
+			return model.Problem("pendingAction")
 		}
 		w := a.preferences
 		if w == nil {

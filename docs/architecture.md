@@ -23,6 +23,8 @@ Windows TCP/UDP → WinDivert → flow lookup → route decision
 
 Each window uses [embedded WebView2 assets](../internal/desktop/webview_windows.go). The [page binding](../internal/desktop/web/binding.js) checks message size before posting and reserves capacity for the exit response. The [Go bridge](../internal/desktop/bridge_windows.go) handles user file access and translates UI actions into [requests](../internal/model/request.go).
 
+The Windows client embeds the [English](../internal/locales/en.json) and [Russian](../internal/locales/ru.json) catalogs. Native dialogs, the tray and WebView2 share the keys. The host resolves **Automatic** from the Windows UI language and supplies it to both windows. The service sends [error codes and arguments](../internal/model/errors.go) so the client can translate a connection error again after a language change. The diagnostic journal stays in English. Windows and third-party diagnostics can retain their original language.
+
 | Mode | Backend | Store |
 | --- | --- | --- |
 | Service registered (Portable or Setup) | [Windows service](../cmd/tungsten-service/main_windows.go) via `ipc.Remote` | `%ProgramData%\Tungsten` |

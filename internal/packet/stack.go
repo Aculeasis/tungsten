@@ -21,6 +21,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 	"gvisor.dev/gvisor/pkg/waiter"
+	"tungsten/internal/model"
 )
 
 // userStack terminates intercepted TCP/UDP in memory. Its addresses are
@@ -63,7 +64,7 @@ func openUserStack(ctx context.Context, lookup func(flowKey) (context.Context, R
 		cancel()
 		u.stack.Close()
 		u.link.Close()
-		return nil, errors.New("cannot initialize in-memory network stack")
+		return nil, model.Problem("driverStack")
 	}
 	if err := u.stack.CreateNIC(1, u.link); err != nil {
 		return fail()

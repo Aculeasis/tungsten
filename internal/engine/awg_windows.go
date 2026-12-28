@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"net"
 	"net/netip"
 	"strconv"
@@ -22,21 +21,21 @@ import (
 func parseWG(src string) (*conf.Config, error) {
 	c, err := wgconf.Parse(src)
 	if err != nil {
-		return nil, errors.New("AmneziaWG отклонил параметры профиля")
+		return nil, model.Problem("awgRejected")
 	}
 	i := c.Interface
 	if i.PreUp != "" || i.PostUp != "" || i.PreDown != "" || i.PostDown != "" {
-		return nil, errors.New("Скрипты не должны передаваться движку")
+		return nil, model.Problem("wgScripts")
 	}
 	if len(i.Addresses) == 0 || len(c.Peers) == 0 {
-		return nil, errors.New("Укажите адрес интерфейса и удалённый сервер")
+		return nil, model.Problem("wgEndpoints")
 	}
 	if i.MTU != 0 && (i.MTU < 576 || i.MTU > 9000) {
-		return nil, errors.New("MTU должен быть от 576 до 9000")
+		return nil, model.Problem("wgMTU")
 	}
 	for _, p := range c.Peers {
 		if len(p.AllowedIPs) == 0 || p.Endpoint.Host == "" || p.Endpoint.Port == 0 {
-			return nil, errors.New("Для каждого пира укажите Endpoint и AllowedIPs")
+			return nil, model.Problem("wgPeer")
 		}
 	}
 	return c, nil
@@ -81,7 +80,7 @@ func resolvePeers(parent context.Context, c *conf.Config, lookup func(context.Co
 	defer cancel()
 	for i := range c.Peers {
 		if ctx.Err() != nil {
-			return errors.New("Прервано определение адреса WG")
+			return model.Problem("wgResolveCancelled")
 		}
 		endpoint := &c.Peers[i].Endpoint
 		if _, err := netip.ParseAddr(endpoint.Host); err == nil {
@@ -89,10 +88,10 @@ func resolvePeers(parent context.Context, c *conf.Config, lookup func(context.Co
 		}
 		ips, err := lookup(ctx, "ip", endpoint.Host)
 		if ctx.Err() != nil {
-			return errors.New("Прервано определение адреса WG")
+			return model.Problem("wgResolveCancelled")
 		}
 		if err != nil {
-			return errors.New("Не удалось определить адрес сервера WG")
+			return model.Problem("wgResolve")
 		}
 		var selected netip.Addr
 		for _, ip := range ips {
@@ -108,7 +107,7 @@ func resolvePeers(parent context.Context, c *conf.Config, lookup func(context.Co
 			}
 		}
 		if !selected.IsValid() {
-			return errors.New("Не удалось определить адрес сервера WG")
+			return model.Problem("wgResolve")
 		}
 		endpoint.Host = selected.String()
 	}
@@ -120,7 +119,7 @@ func (s *Session) openWGUsing(c *conf.Config, bind conn.Bind, discovery mtuDisco
 	for _, ad := range c.Interface.Addresses {
 		ip, ok := netip.AddrFromSlice(ad.IP)
 		if !ok {
-			return errors.New("Неверный адрес интерфейса")
+			return model.Problem("wgAddress")
 		}
 		local = append(local, ip.Unmap())
 	}
@@ -149,11 +148,11 @@ func (s *Session) openWGUsing(c *conf.Config, bind conn.Bind, discovery mtuDisco
 	mtu := newWGMTU(c, discovery)
 	uapi, err := c.ToUAPI()
 	if err != nil {
-		return errors.New("Не удалось определить адрес сервера WG")
+		return model.Problem("wgResolve")
 	}
 	dev, stack, err := netstack.CreateNetTUN(local, dns, mtu.current)
 	if err != nil {
-		return errors.New("Не удалось создать сетевой стек WG")
+		return model.Problem("wgStack")
 	}
 	// The virtual TUN starts with one queued EventUp. Do not start it
 	// before observers are attached, including when a peer has keepalive.
@@ -161,7 +160,7 @@ func (s *Session) openWGUsing(c *conf.Config, bind conn.Bind, discovery mtuDisco
 	case event := <-dev.Events():
 		if event != tun.EventUp {
 			dev.Close()
-			return errors.New("Не удалось подготовить интерфейс WG")
+			return model.Problem("wgInterface")
 		}
 	default:
 	}
@@ -181,23 +180,23 @@ func (s *Session) openWGUsing(c *conf.Config, bind conn.Bind, discovery mtuDisco
 	ad := device.NewDevice(batchWGReads(dev, bind.BatchSize()), bind, logger)
 	s.shutdown = ad.Close
 	if ad.IpcSet(uapi) != nil {
-		return errors.New("Не удалось запустить WG. Проверьте конфигурацию и ListenPort")
+		return model.Problem("wgStart")
 	}
 	peers := make([]*device.Peer, 0, len(c.Peers))
 	for _, p := range c.Peers {
 		peer := ad.LookupPeer(device.NoisePublicKey(p.PublicKey))
 		if peer == nil {
-			return errors.New("Не найден настроенный пир WG")
+			return model.Problem("wgMissingPeer")
 		}
 		q.attach(peer)
 		peers = append(peers, peer)
 	}
 	if ad.Up() != nil {
-		return errors.New("Не удалось запустить WG. Проверьте конфигурацию и ListenPort")
+		return model.Problem("wgStart")
 	}
 	for _, p := range peers {
 		if p.SendHandshakeInitiation(false) != nil {
-			return errors.New("Не удалось отправить рукопожатие WG")
+			return model.Problem("wgHandshake")
 		}
 	}
 	// The service can route traffic to us while the handshake is in flight.
@@ -208,7 +207,7 @@ func (s *Session) openWGUsing(c *conf.Config, bind conn.Bind, discovery mtuDisco
 	}
 	s.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
 		if _, e := netip.ParseAddrPort(address); e != nil {
-			return nil, errors.New("Неверное назначение")
+			return nil, model.Problem("invalidDestination")
 		}
 		ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
@@ -252,12 +251,12 @@ func (s *Session) watchWG(ad *device.Device, peers []*device.Peer, q *wgQuality,
 		case <-s.ctx.Done():
 			return
 		case <-ad.Wait():
-			s.transition("error", "WireGuard device stopped")
+			s.transition("error", model.Problem("wgStopped"))
 			return
 		case now := <-poll.C:
 			best, err := latestWG(ad, peers)
 			if err != nil {
-				s.transition("error", "WireGuard device status unavailable")
+				s.transition("error", model.Problem("wgStatus"))
 				return
 			}
 			if !fastUntil.IsZero() && (best > 0 || !now.Before(fastUntil)) {
@@ -273,9 +272,9 @@ func (s *Session) watchWG(ad *device.Device, peers []*device.Peer, q *wgQuality,
 			if best > latest {
 				latest = best
 				q.gaveUp.Store(false)
-				s.transition("connected", "")
+				s.transition("connected", nil)
 			} else if q.gaveUp.Swap(false) {
-				s.transition("error", "WireGuard handshake timed out")
+				s.transition("error", model.Problem("wgTimeout"))
 			}
 		}
 	}

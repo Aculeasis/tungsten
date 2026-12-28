@@ -2,8 +2,6 @@ package profile
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -28,7 +26,7 @@ func readOption(o *model.Options, key, val string) error {
 	case "LocalRules":
 		v, err := strconv.ParseBool(val)
 		if err != nil {
-			return errors.New("invalid LocalRules")
+			return model.Problem("profileField", key)
 		}
 		o.Local = v
 	case "BypassLanTraffic":
@@ -40,11 +38,11 @@ func readOption(o *model.Options, key, val string) error {
 		case "":
 			o.BypassLAN = "inherit"
 		default:
-			return errors.New("invalid BypassLanTraffic")
+			return model.Problem("profileField", key)
 		}
 	case "OnFailure":
 		if !model.ValidFailure(val) {
-			return errors.New("invalid OnFailure")
+			return model.Problem("profileField", key)
 		}
 		o.OnFailure = val
 	default:
@@ -59,12 +57,12 @@ func readOption(o *model.Options, key, val string) error {
 		case "DisallowedIPs":
 			list = &o.Rules.ExcludeNets
 		default:
-			return errors.New("unknown profile option")
+			return model.Problem("profileOption")
 		}
 		if strings.HasPrefix(val, "[\"") {
 			var items []string
 			if err := json.Unmarshal([]byte(val), &items); err != nil {
-				return fmt.Errorf("invalid %s list", key)
+				return model.Problem("profileList", key)
 			}
 			*list = append(*list, items...)
 		} else {
@@ -91,13 +89,13 @@ type directive struct{ key, val string }
 func optionDirectives(o model.Options) ([]directive, error) {
 	bypass, ok := map[string]string{"inherit": "", "on": "true", "off": "false"}[o.BypassLAN]
 	if !ok {
-		return nil, errors.New("invalid bypassLan option")
+		return nil, model.Problem("profileBypassLAN")
 	}
 	failure := o.OnFailure
 	if failure == "" || failure == "inherit" {
 		failure = ""
 	} else if !model.ValidFailure(failure) {
-		return nil, errors.New("invalid onFailure option")
+		return nil, model.Problem("profileOnFailure")
 	}
 	local := ""
 	if !o.Local {

@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 	"tungsten/internal/instance"
 	"tungsten/internal/ipc"
+	"tungsten/internal/locales"
 	"tungsten/internal/maintenance"
 	"tungsten/internal/model"
 	"tungsten/internal/service"
@@ -106,10 +107,10 @@ func (a *Application) settings(s model.Settings, base *model.Settings) error {
 	changed := old.Launch != s.Launch
 	if changed {
 		if !online {
-			return errors.New("Автозапуск доступен после установки")
+			return model.Problem("launchInstall")
 		}
 		if e = setLaunch(s.Launch); e != nil {
-			return errors.New("Не удалось изменить запуск при входе в Windows")
+			return model.Problem("launchChange")
 		}
 	}
 	_, e = a.cfg.Call(model.Request{Method: "settings", Settings: s, SettingsBase: base})
@@ -149,7 +150,7 @@ func requestApproval(hwnd uintptr, id string) error {
 	ok, _, _ := windows.NewLazySystemDLL("shell32.dll").NewProc("ShellExecuteExW").Call(uintptr(unsafe.Pointer(&info)))
 	runtime.KeepAlive(&info)
 	if ok == 0 || info.Process == 0 {
-		return errors.New("Подтверждение администратора отменено")
+		return model.Problem("approvalCancelled")
 	}
 	process := windows.Handle(info.Process)
 	defer windows.CloseHandle(process)
@@ -158,7 +159,7 @@ func requestApproval(hwnd uintptr, id string) error {
 	}
 	var code uint32
 	if windows.GetExitCodeProcess(process, &code) != nil || code != 0 {
-		return errors.New("Разрешение не выдано")
+		return model.Problem("approvalDenied")
 	}
 	return nil
 }
@@ -167,7 +168,7 @@ func requestApproval(hwnd uintptr, id string) error {
 // browser, the user's clipboard, working directory, or supplied script text.
 func Approve(id string) error {
 	if !validID(id) || !windows.GetCurrentProcessToken().IsElevated() {
-		return errors.New("Требуются права администратора")
+		return model.Problem("adminRequired")
 	}
 	call := ipc.Remote(context.Background(), true)
 	data, e := call(model.Request{Method: "approvePreview", ID: id})
@@ -178,10 +179,13 @@ func Approve(id string) error {
 	if json.Unmarshal(data, &p) != nil || p.ID != id || len(p.Commands) == 0 || p.Digest == "" {
 		return errCommand
 	}
-	text := "Служба Tungsten сможет выполнять эти команды с правами SYSTEM, в том числе до входа в Windows. Убедитесь, что все указанные файлы и каталоги доступны для записи только администраторам.\n\n" + strings.Join(p.Commands, "\n\n") + "\n\nРазрешить выполнение этих команд для профиля «" + p.Name + "»?"
+	text := locales.Format(p.Language, "dialog.approve", strings.Join(p.Commands, "\n\n"), p.Name)
 	if nativeDialog(0, text, 0x134) != 6 {
-		return errors.New("Отменено")
+		return errors.New(locales.Text(p.Language, "dialog.cancelled"))
 	}
 	_, e = call(model.Request{Method: "approve", ID: id, Digest: p.Digest})
-	return e
+	if e != nil {
+		return errors.New(locales.ErrorText(e, p.Language))
+	}
+	return nil
 }

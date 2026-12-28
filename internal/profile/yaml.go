@@ -3,7 +3,6 @@ package profile
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -18,28 +17,28 @@ func readDocument(source string) (*yaml.Node, error) {
 	dec := yaml.NewDecoder(strings.NewReader(source))
 	var doc yaml.Node
 	if err := dec.Decode(&doc); err != nil || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
-		return nil, errors.New("expected a YAML or JSON mapping")
+		return nil, model.Problem("profileMapping")
 	}
 	var extra yaml.Node
 	if err := dec.Decode(&extra); err != io.EOF {
-		return nil, errors.New("multiple YAML documents are not supported")
+		return nil, model.Problem("profileMultiDocument")
 	}
 	count := 0
 	var validate func(*yaml.Node, int) error
 	validate = func(n *yaml.Node, depth int) error {
 		count++
 		if depth > 80 || count > 30000 {
-			return errors.New("document is too complex")
+			return model.Problem("profileComplex")
 		}
 		if n.Kind == yaml.AliasNode || n.Anchor != "" {
-			return errors.New("YAML anchors and aliases require text conversion before import")
+			return model.Problem("profileAnchors")
 		}
 		if n.Kind == yaml.MappingNode {
 			seen := map[string]bool{}
 			for i := 0; i < len(n.Content); i += 2 {
 				k := n.Content[i]
 				if k.Kind != yaml.ScalarNode || k.Tag != "!!str" || seen[k.Value] {
-					return errors.New("mapping keys must be unique strings")
+					return model.Problem("profileMappingKeys")
 				}
 				seen[k.Value] = true
 			}
@@ -190,10 +189,10 @@ func encodeDocument(doc *yaml.Node) (string, error) {
 	enc := yaml.NewEncoder(&out)
 	enc.SetIndent(2)
 	if err := enc.Encode(doc); err != nil {
-		return "", errors.New("cannot encode profile")
+		return "", model.Problem("profileEncode")
 	}
 	if err := enc.Close(); err != nil {
-		return "", errors.New("cannot encode profile")
+		return "", model.Problem("profileEncode")
 	}
 	return out.String(), nil
 }
@@ -252,11 +251,11 @@ func parseYAML(name, source string, mode parseMode) (model.Profile, error) {
 	p := newProfile(name)
 	outbounds := lookup(root, "outbounds")
 	if outbounds == nil || outbounds.Kind != yaml.SequenceNode || len(outbounds.Content) == 0 {
-		return model.Profile{}, errors.New("outbounds must contain at least one entry")
+		return model.Profile{}, model.Problem("profileOutboundsEmpty")
 	}
 	first := outbounds.Content[0]
 	if first.Kind != yaml.MappingNode {
-		return model.Profile{}, errors.New("invalid first outbound")
+		return model.Profile{}, model.Problem("profileFirstOutbound")
 	}
 	protocol := get(first, "protocol")
 	p.Kind = "xray"
@@ -311,32 +310,32 @@ func parseYAML(name, source string, mode parseMode) (model.Profile, error) {
 		}
 	}
 	if len(p.Source) > maxSource {
-		return model.Profile{}, errors.New("profile exceeds the size limit")
+		return model.Profile{}, model.Problem("profileTooLarge")
 	}
 	if p.Kind == "socks5" && (len(outbounds.Content) != 1 || protocol != "socks") {
-		return model.Profile{}, errors.New("SOCKS5 profile must contain one socks outbound")
+		return model.Profile{}, model.Problem("profileSocksOnly")
 	}
 	if len(outbounds.Content) > 1 {
-		warning(&p, "Multiple outbounds are preserved. The form edits the first outbound")
+		warning(&p, model.Problem("profileMultipleOutbounds"))
 	}
 	if _, ok := protocolSettings[protocol]; !ok {
 		blocked = true
-		warning(&p, "First outbound is not a supported proxy protocol")
+		warning(&p, model.Problem("profileFirstProtocol"))
 	}
 	if protocol == "socks" && p.Fields["Password"] != "" && p.Fields["Username"] == "" {
 		blocked = true
-		warning(&p, "SOCKS password requires a username")
+		warning(&p, model.Problem("profileSocksUsername"))
 	}
 	if settings := lookup(first, "settings"); settings != nil {
 		for _, key := range []string{"vnext", "servers"} {
 			if lookup(settings, key) != nil {
 				blocked = true
-				warning(&p, "Legacy settings.%s is unsupported by this Xray version", key)
+				warning(&p, model.Problem("profileLegacySettings", key))
 			}
 		}
 		if id := get(settings, "alterId"); id != "" && id != "0" {
 			blocked = true
-			warning(&p, "Nonzero AlterID is unsupported by this Xray version")
+			warning(&p, model.Problem("profileAlterIDUnsupported"))
 		}
 	}
 	for i := 0; i < len(root.Content); i += 2 {
@@ -346,27 +345,27 @@ func parseYAML(name, source string, mode parseMode) (model.Profile, error) {
 		case "inbounds":
 			if !safeLocalInbounds(val) {
 				blocked = true
-				warning(&p, "inbounds are unsupported and may affect routing")
+				warning(&p, model.Problem("profileInbounds"))
 			} else if len(val.Content) > 0 {
-				warning(&p, "Local inbounds are preserved in text and will not be opened")
+				warning(&p, model.Problem("profileLocalInbounds"))
 			}
 		case "routing", "dns", "policy", "observatory", "burstObservatory", "reverse", "api", "stats", "fakedns", "transport":
 			blocked = true
-			warning(&p, "Root section %s is not applied in client mode", key)
+			warning(&p, model.Problem("profileIgnoredSection", key))
 		default:
 			// Unknown top-level options can change engine behavior.
 			blocked = true
-			warning(&p, "Unknown root section %s is not applied in client mode", key)
+			warning(&p, model.Problem("profileUnknownSection", strconv.Itoa(root.Content[i].Line)))
 		}
 	}
 	if !blocked {
 		var native any
 		if err := outbounds.Decode(&native); err != nil {
-			return model.Profile{}, errors.New("invalid outbound data")
+			return model.Profile{}, model.Problem("profileOutboundData")
 		}
 		data, err := json.Marshal(map[string]any{"outbounds": native})
 		if err != nil {
-			return model.Profile{}, errors.New("cannot encode outbound data")
+			return model.Profile{}, model.Problem("profileOutboundEncode")
 		}
 		p.Native = string(data)
 	}
@@ -457,7 +456,7 @@ func takeDirectives(doc *yaml.Node) ([]directive, error) {
 				key = strings.TrimSpace(key)
 				lower := strings.ToLower(key)
 				if !ok || key == "" || strings.ContainsAny(key, " \t#") || seen[lower] {
-					return errors.New("invalid or duplicate #@wt directive")
+					return model.Problem("profileDirective")
 				}
 				seen[lower] = true
 				out = append(out, directive{key, strings.TrimSpace(val)})
@@ -482,12 +481,12 @@ var proxyFields = keySet(proxyDirectives)
 
 func readDirectives(p *model.Profile, lines []directive) (bool, error) {
 	blocked := false
-	for _, d := range lines {
+	for i, d := range lines {
 		key := strings.ToLower(d.key)
 		switch {
 		case key == "kind":
 			if d.val != "socks5" && d.val != "xray" {
-				return false, errors.New("invalid profile kind")
+				return false, model.Problem("profileKind")
 			}
 			p.Kind = d.val
 		case optionKeys[key] != "":
@@ -501,16 +500,16 @@ func readDirectives(p *model.Profile, lines []directive) (bool, error) {
 		case key == "unhandled":
 			var unknown map[string]string
 			if json.Unmarshal([]byte(d.val), &unknown) != nil || len(unknown) == 0 {
-				return false, errors.New("invalid Unhandled directive")
+				return false, model.Problem("profileUnhandled")
 			}
-			warning(p, "Imported link contains unsupported parameters; review #@wt:Unhandled")
+			warning(p, model.Problem("profileLinkUnhandled"))
 			network := p.Fields["Network"]
 			if len(unknown) != 1 || unknown["headerType"] != "none" || (network != "" && network != "tcp" && network != "raw") {
 				blocked = true
 			}
 		default:
 			blocked = true
-			warning(p, "Unknown #@wt directive %s", d.key)
+			warning(p, model.Problem("profileUnknownDirective", strconv.Itoa(i+1)))
 		}
 	}
 	return blocked, nil
@@ -531,7 +530,7 @@ func encodeProxy(p model.Profile, doc *yaml.Node, original []directive) (string,
 			continue
 		}
 		if !safeLine(d.val) || strings.TrimSpace(d.val) != d.val || strings.ContainsAny(d.val, "\u0085\u2028\u2029") {
-			return "", fmt.Errorf("invalid %s directive value", d.key)
+			return "", model.Problem("profileDirectiveValue", d.key)
 		}
 		fmt.Fprintf(&out, "%s%s = %s\n", wtPrefix, d.key, d.val)
 	}
@@ -732,7 +731,7 @@ func setPath(n *yaml.Node, path []string, val *yaml.Node) error {
 			next = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 			put(n, key, next)
 		} else if next.Kind != yaml.MappingNode {
-			return fmt.Errorf("%s must be a mapping", key)
+			return model.Problem("profileFieldMapping", key)
 		}
 		n = next
 	}
@@ -757,11 +756,11 @@ func ValidateEndpoint(p model.Profile) error {
 
 func proxyEndpoint(p model.Profile) (int, error) {
 	if p.Fields["Server"] == "" {
-		return 0, errors.New("server is required")
+		return 0, model.Problem("profileServerRequired")
 	}
 	port, err := strconv.Atoi(p.Fields["Port"])
 	if err != nil || port < 1 || port > 65535 {
-		return 0, errors.New("port must be between 1 and 65535")
+		return 0, model.Problem("profilePort")
 	}
 	return port, nil
 }
@@ -782,7 +781,7 @@ func renderYAML(p, old model.Profile) (string, error) {
 	root := doc.Content[0]
 	outbounds := lookup(root, "outbounds")
 	if outbounds == nil || outbounds.Kind != yaml.SequenceNode || len(outbounds.Content) == 0 || outbounds.Content[0].Kind != yaml.MappingNode {
-		return "", errors.New("invalid outbound")
+		return "", model.Problem("profileOutbound")
 	}
 	first := outbounds.Content[0]
 	if p.Kind == "socks5" {
@@ -791,13 +790,13 @@ func renderYAML(p, old model.Profile) (string, error) {
 	}
 	protocol := p.Fields["Protocol"]
 	if _, ok := protocolSettings[protocol]; !ok {
-		return "", errors.New("unsupported proxy protocol")
+		return "", model.Problem("profileProtocol")
 	}
 	if protocol == "socks" && p.Fields["Password"] != "" && p.Fields["Username"] == "" {
-		return "", errors.New("SOCKS password requires a username")
+		return "", model.Problem("profileSocksUsername")
 	}
 	if p.Source != "" && protocol != old.Fields["Protocol"] {
-		return "", errors.New("changing protocol requires a new profile")
+		return "", model.Problem("profileProtocolChange")
 	}
 	port, err := proxyEndpoint(p)
 	if err != nil {
@@ -806,10 +805,10 @@ func renderYAML(p, old model.Profile) (string, error) {
 	if n := p.Fields["AlterID"]; n != "" {
 		v, err := strconv.Atoi(n)
 		if err != nil || v < 0 {
-			return "", errors.New("AlterID must be a nonnegative integer")
+			return "", model.Problem("profileAlterID")
 		}
 		if v != 0 {
-			return "", errors.New("nonzero AlterID is unsupported by this Xray version")
+			return "", model.Problem("profileAlterIDUnsupported")
 		}
 	}
 	known := map[string]bool{}
@@ -827,10 +826,10 @@ func renderYAML(p, old model.Profile) (string, error) {
 	}
 	for key, val := range p.Fields {
 		if !known[key] {
-			return "", errors.New("unknown or unsupported form field for this protocol")
+			return "", model.Problem("profileProtocolField")
 		}
 		if len(val) > maxSource || strings.ContainsRune(val, '\x00') {
-			return "", fmt.Errorf("invalid %s", key)
+			return "", model.Problem("profileField", key)
 		}
 	}
 	changed := func(key string) bool { return p.Source == "" || p.Fields[key] != old.Fields[key] }
@@ -917,7 +916,7 @@ func writeStream(first *yaml.Node, p, old model.Profile) error {
 		s := p.Fields[field]
 		if security != "tls" && security != "reality" || spec.mode != "" && spec.mode != security {
 			if s != "" && s != old.Fields[field] {
-				return fmt.Errorf("%s is not supported by the selected security mode", field)
+				return model.Problem("profileSecurityField", field)
 			}
 			continue
 		}
@@ -943,12 +942,12 @@ func writeStream(first *yaml.Node, p, old model.Profile) error {
 	previous := transportMode(old.Fields["Network"])
 	transport := sectionKey(stream, network)
 	if mode := p.Fields["XHTTPMode"]; mode != old.Fields["XHTTPMode"] && mode != "" && network != "xhttp" {
-		return errors.New("XHTTP mode requires xhttp or splithttp")
+		return model.Problem("profileXHTTPNetwork")
 	}
 	if network != "grpc" {
 		for _, field := range []string{"GRPCAuthority", "GRPCMode"} {
 			if s := p.Fields[field]; s != "" && s != old.Fields[field] {
-				return errors.New("gRPC options require grpc")
+				return model.Problem("profileGRPCNetwork")
 			}
 		}
 	}
@@ -957,7 +956,7 @@ func writeStream(first *yaml.Node, p, old model.Profile) error {
 		if network == "xhttp" && edited("XHTTPMode", network, previous) {
 			mode := p.Fields["XHTTPMode"]
 			if mode != "" && !validXHTTPMode(mode) {
-				return errors.New("unsupported XHTTP mode")
+				return model.Problem("profileXHTTPMode")
 			}
 			if err := write(transport, "mode", optionalScalar(mode)); err != nil {
 				return err
@@ -995,7 +994,7 @@ func writeStream(first *yaml.Node, p, old model.Profile) error {
 			val := optionalScalar(s)
 			if spec.field == "GRPCMode" && s != "" {
 				if s != "multi" && s != "gun" {
-					return errors.New("unsupported gRPC mode")
+					return model.Problem("profileGRPCMode")
 				}
 				val = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: strconv.FormatBool(s == "multi")}
 			}

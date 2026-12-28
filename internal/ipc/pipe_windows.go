@@ -7,8 +7,6 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
 	"net"
 	"sync"
@@ -29,9 +27,9 @@ const maxFrame = 24 << 20
 const clientAccess = 0x12019b
 const maxClients = 12
 
-var ErrUnavailable = errors.New("Нет связи со службой Tungsten")
-var ErrUntrusted = errors.New("Не удалось подтвердить, что канал принадлежит службе Tungsten")
-var ErrFrame = errors.New("Некорректный размер сообщения службы")
+var ErrUnavailable = model.Problem("serviceUnavailable")
+var ErrUntrusted = model.Problem("serviceUntrusted")
+var ErrFrame = model.Problem("serviceFrame")
 var errEncoding = model.Problem("invalidResponse")
 
 type Handle func(model.Request, bool) (any, error)
@@ -64,7 +62,7 @@ func Listen(owner string, authorize func(uint32) bool, handle Handle) (*Server, 
 func listen(name, owner, serverSID string, authorize func(uint32) bool, handle Handle) (*Server, error) {
 	sid, e := windows.StringToSid(owner)
 	if e != nil || !sid.IsValid() || sid.String() != owner {
-		return nil, errors.New("Требуется SID владельца Tungsten")
+		return nil, model.Problem("serviceOwner")
 	}
 	if authorize == nil {
 		return nil, ErrUntrusted
@@ -154,7 +152,7 @@ func serve(ctx context.Context, c net.Conn, admin bool, handle Handle) {
 	}
 	c.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	if req.Method == "updateDial" && admin {
-		_ = writeResponse(c, nil, errors.New("Недостаточно прав для этой команды"))
+		_ = writeResponse(c, nil, model.Problem("servicePermission"))
 		return
 	}
 	v, e := handle(req, admin)
@@ -253,7 +251,7 @@ func read(r io.Reader, dst any) error {
 		return e
 	}
 	if json.Unmarshal(b, dst) != nil {
-		return errors.New("Ошибка формата сообщения")
+		return model.Problem("serviceMessage")
 	}
 	return nil
 }
@@ -348,7 +346,7 @@ func requestPipe(ctx context.Context, name string, verify func(net.Conn) error, 
 	c, e := winio.DialPipeAccess(dial, name, clientAccess)
 	cancel()
 	if e != nil {
-		return nil, nil, fmt.Errorf("%w (%v)", ErrUnavailable, e)
+		return nil, nil, model.WrapProblem("pipeDial", ErrUnavailable, e.Error())
 	}
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	ok := false
@@ -369,7 +367,7 @@ func requestPipe(ctx context.Context, name string, verify func(net.Conn) error, 
 	}
 	var res response[json.RawMessage]
 	if e = read(c, &res); e != nil {
-		return nil, nil, fmt.Errorf("%w. Результат команды неизвестен", ErrUnavailable)
+		return nil, nil, model.WrapProblem("commandUnknown", ErrUnavailable)
 	}
 	if res.Error != nil {
 		return nil, nil, res.Error

@@ -2,6 +2,9 @@ package model
 
 import "slices"
 
+// Languages lists the explicit choices shared by settings and UI catalogs.
+func Languages() []string { return []string{"en", "ru"} }
+
 // Settings are machine-local. The export path excludes local security decisions.
 type Settings struct {
 	Language           string   `json:"language"`
@@ -65,7 +68,7 @@ func (s Settings) Valid() bool {
 	return ValidFailure(s.OnFailure) && ValidProfileList(s.AutoProfiles) &&
 		s.PanelCheckSeconds >= 1 && s.PanelCheckSeconds <= 3600 &&
 		s.StatsCheckSeconds >= 1 && s.StatsCheckSeconds <= 3600 &&
-		slices.Contains([]string{"auto", "en", "ru"}, s.Language) &&
+		(s.Language == "auto" || slices.Contains(Languages(), s.Language)) &&
 		slices.Contains([]string{"system", "dark", "light"}, s.Theme) &&
 		slices.Contains([]string{"off", "selected", "restore"}, s.Startup) &&
 		slices.Contains([]string{"info", "debug", "warning", "error"}, s.LogLevel) &&
@@ -177,9 +180,10 @@ type ImportFile struct {
 
 // ImportMessage carries either a localized outcome code or parser diagnostics.
 type ImportMessage struct {
-	Label string `json:"label"`
-	Code  string `json:"code,omitempty"`
-	Text  string `json:"text,omitempty"`
+	Label string   `json:"label"`
+	Args  []string `json:"args,omitempty"`
+	Code  string   `json:"code,omitempty"`
+	Text  string   `json:"text,omitempty"`
 }
 
 type ImportResult struct {

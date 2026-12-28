@@ -14,16 +14,16 @@ func TestTrayThemeAndStates(t *testing.T) {
 	st := model.State{Online: true, Settings: model.DefaultSettings(), Profiles: []model.Summary{
 		{ID: "one", Name: "A & B", State: "connected", Kind: "awg", Active: true},
 	}}
-	s := summarize(st, 0x409)
+	s := summarize(st)
 	if !darkMenu(s.theme) {
 		t.Fatal("expected dark default")
 	}
 	st.Settings.Theme = "light"
-	if s.matches(st, 0x409) || darkMenu(summarize(st, 0x409).theme) {
+	if s.matches(st) || darkMenu(summarize(st).theme) {
 		t.Fatal("theme change ignored")
 	}
 	st.Settings.Theme = "system"
-	if summarize(st, 0x409).theme != "system" {
+	if summarize(st).theme != "system" {
 		t.Fatal("system theme lost")
 	}
 	row := menuItems(s)[4]

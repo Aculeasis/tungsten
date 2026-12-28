@@ -7,6 +7,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"tungsten/internal/model"
 )
 
 var (
@@ -38,7 +39,7 @@ type iconInfo struct {
 
 func iconError(op string, err error) error {
 	if err == nil || errors.Is(err, windows.ERROR_SUCCESS) {
-		return fmt.Errorf("%s: операция не выполнена", op)
+		return model.Problem("operationFailed", op)
 	}
 	return fmt.Errorf("%s: %w", op, err)
 }
@@ -47,7 +48,7 @@ func iconError(op string, err error) error {
 // release it with DestroyIcon after all windows and the tray stop using it.
 func NewIcon(size int) (uintptr, error) {
 	if size < 16 || size > 256 {
-		return 0, errors.New("Размер значка должен быть от 16 до 256 пикселей")
+		return 0, model.Problem("iconSize")
 	}
 	pixels := IconPixels(size)
 	info := bitmapInfo{Header: bitmapInfoHeader{Size: uint32(unsafe.Sizeof(bitmapInfoHeader{})), Width: int32(size),
@@ -59,7 +60,7 @@ func NewIcon(size int) (uintptr, error) {
 	}
 	defer deleteObject.Call(color)
 	if bits == 0 {
-		return 0, errors.New("CreateDIBSection не вернул буфер")
+		return 0, model.Problem("iconBuffer")
 	}
 	copyMemory.Call(bits, uintptr(unsafe.Pointer(&pixels[0])), uintptr(len(pixels)))
 	runtime.KeepAlive(pixels)

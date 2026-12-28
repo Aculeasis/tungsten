@@ -1,7 +1,6 @@
 package service
 
 import (
-	"errors"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -40,7 +39,7 @@ func expandFiles(files []model.ImportFile) ([]importItem, *model.Settings, error
 			}
 			if s != nil {
 				if settings != nil {
-					return nil, nil, errors.New("Выберите только один архив настроек")
+					return nil, nil, model.Problem("singleBackup")
 				}
 				settings = s
 				backup = true
@@ -69,6 +68,9 @@ type importReport struct {
 
 func (r *importReport) add(m model.ImportMessage) {
 	n := len(m.Label) + len(m.Code) + len(m.Text)
+	for _, arg := range m.Args {
+		n += len(arg)
+	}
 	if len(r.Messages) >= 200 || r.messageBytes+n > 256<<10 {
 		r.Omitted++
 		return
@@ -83,7 +85,7 @@ func (m *Manager) importProfiles(req model.Request) (any, error) {
 		return nil, err
 	}
 	if !slices.Contains([]string{"", "skip", "keep", "replace"}, req.Conflict) {
-		return nil, errors.New("Неизвестное действие при конфликте")
+		return nil, model.Problem("importConflict")
 	}
 	conflicts := model.Conflict{Settings: settings != nil}
 	var result importReport
@@ -102,11 +104,11 @@ func (m *Manager) importProfiles(req model.Request) (any, error) {
 		p, err := parseInput(model.Profile{Name: name, Source: string(item.Data)}, "text", item.backup)
 		if err != nil {
 			problem := model.UserMessage(err)
-			result.add(model.ImportMessage{Label: "№" + strconv.Itoa(pos+1), Code: problem.Code, Text: problem.Text})
+			result.add(model.ImportMessage{Label: "№" + strconv.Itoa(pos+1), Code: problem.Code, Args: problem.Args, Text: problem.Text})
 			continue
 		}
 		if item.backup && !strings.HasPrefix(item.Name, "profiles/"+p.Kind+"/") {
-			return nil, errors.New("Тип профиля не совпадает с папкой в резервной копии")
+			return nil, model.Problem("backupFolder")
 		}
 		fallbackName := model.ValidProfileName(p.Name) != nil
 		if fallbackName {
@@ -195,7 +197,7 @@ func (m *Manager) importProfiles(req model.Request) (any, error) {
 		if len(p.Warnings) != 0 {
 			label := model.ProfileLabel(p.Name, p.Kind)
 			for _, warning := range p.Warnings {
-				result.add(model.ImportMessage{Label: label, Text: warning})
+				result.add(model.ImportMessage{Label: label, Code: warning.Code, Args: warning.Args})
 			}
 		}
 	}

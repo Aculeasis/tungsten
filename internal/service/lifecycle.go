@@ -2,13 +2,12 @@ package service
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"tungsten/internal/engine"
+	"tungsten/internal/locales"
 	"tungsten/internal/model"
 	"tungsten/internal/routing"
 	"tungsten/internal/storage"
@@ -16,7 +15,7 @@ import (
 
 func (m *Manager) prepared(p model.Profile) (model.Profile, *routing.Policy, error) {
 	if m.offline {
-		return p, nil, errors.New("Управление подключениями требует установленной службы Tungsten")
+		return p, nil, model.Problem("connectionService")
 	}
 	q, err := routing.Compile(p, m.data.Settings)
 	if err != nil {
@@ -40,7 +39,7 @@ func (m *Manager) prepared(p model.Profile) (model.Profile, *routing.Policy, err
 		nets := routing.Effective(p, m.data.Settings).Nets
 		if !slices.Equal(nets, p.Options.Rules.Nets) {
 			if strings.Count(strings.ToLower(p.Native), "[peer]") != 1 {
-				return p, nil, errors.New("Нельзя заменить сети сразу у нескольких пиров WG")
+				return p, nil, model.Problem("wgPeerNetworks")
 			}
 			var out strings.Builder
 			for line := range strings.SplitSeq(p.Native, "\n") {
@@ -131,7 +130,7 @@ func (m *Manager) connect(id string, remember bool) error {
 	if m.capture == nil {
 		c, err := m.intercept(m.ctx, m.driver, m.decide)
 		if err != nil {
-			return m.failure(id, fmt.Errorf("Перехват трафика недоступен. %w", err))
+			return m.failure(id, model.WrapProblem("captureUnavailable", err))
 		}
 		m.capture = c
 	}
@@ -198,7 +197,7 @@ func (m *Manager) activate(compiled model.Profile, policy *routing.Policy, remem
 		// Failures after interception retain the selected loss policy until
 		// manual disconnect or recovery. A preflight failure creates no session.
 		a.state.State = "error"
-		a.state.Message = err.Error()
+		a.state.Problem = model.UserMessage(err)
 		m.schedule(a)
 		m.publishRoutes()
 		m.logProfile(compiled.ID, "error", "Failed to start transport")
@@ -282,7 +281,7 @@ func (m *Manager) retry(a *active) {
 	}
 	transport, err := m.open(ctx, a.source)
 	if err != nil {
-		a.state.Message = err.Error()
+		a.state.Problem = model.UserMessage(err)
 		a.state.State = "error"
 		m.schedule(a)
 		return
@@ -333,7 +332,9 @@ func (m *Manager) tick(now time.Time) {
 				changed = changed || next.State == "error" || a.state.State == "error"
 				if next.State == "error" {
 					m.schedule(a)
-					m.logProfile(a.source.ID, "error", next.Message)
+					if next.Problem != nil {
+						m.logProfile(a.source.ID, "error", locales.ErrorText(next.Problem, "en"))
+					}
 				}
 				if next.State == "connected" {
 					a.attempts = 0
@@ -367,13 +368,13 @@ func (m *Manager) tick(now time.Time) {
 	for i := range st.live {
 		item := &st.live[i]
 		if a := m.sessions[item.ID]; a != nil {
-			if item.State != a.state.State || item.Error != a.state.Message || item.ExternalIP != a.sum.ExternalIP {
+			if item.State != a.state.State || !item.Problem.Equal(a.state.Problem) || item.ExternalIP != a.sum.ExternalIP {
 				st.revise()
 			}
 			item.ExternalIP = a.sum.ExternalIP
 			item.Latency = a.sum.Latency
 			item.State = a.state.State
-			item.Error = a.state.Message
+			item.Problem = a.state.Problem
 			item.Since = a.state.Since
 			item.Tx = a.sum.Tx
 			item.Rx = a.sum.Rx

@@ -4,21 +4,31 @@ import (
 	"strings"
 	"testing"
 
+	"tungsten/internal/locales"
 	"tungsten/internal/model"
 )
 
 func TestLanguageAndMenu(t *testing.T) {
-	if languageFor("auto", 0x419) != "ru" || languageFor("auto", 0x409) != "en" || languageFor("en", 0x419) != "en" {
-		t.Fatal("language selection")
-	}
 	st := model.State{Online: true, Settings: model.Settings{Language: "en", Notifications: true, MultiConnect: true}, Profiles: []model.Summary{
 		{ID: "one", Name: "A & B", State: "connected", Active: true, Endpoint: "192.0.2.1:1234"},
 		{ID: "two", Name: "Other", State: "off"},
 	}}
-	s := summarize(st, 0x409)
+	s := summarize(st)
 	if activeCount(s) != 1 || strings.Contains(tooltip(s), "192.0.2.1") {
 		t.Fatal("unsafe tooltip")
 	}
+	if menuItems(s)[1].label != "Preferences" {
+		t.Fatal("English tray menu")
+	}
+	st.Settings.Language = "ru"
+	if s.matches(st) || menuItems(summarize(st))[1].label != "Параметры" {
+		t.Fatal("tray did not follow language change")
+	}
+	st.Settings.Language = "auto"
+	if summarize(st).language != locales.System() {
+		t.Fatal("automatic tray language")
+	}
+	st.Settings.Language = "en"
 	items := menuItems(s)
 	var stop, start, all bool
 	for _, item := range items {
@@ -36,14 +46,14 @@ func TestLanguageAndMenu(t *testing.T) {
 		t.Fatalf("missing menu actions: %+v", items)
 	}
 	st.Profiles[0].Tx = 9999
-	if !s.matches(st, 0x409) {
+	if !s.matches(st) {
 		t.Fatal("periodic byte counters should not trigger shell updates")
 	}
 	st.Online = false
-	if s.matches(st, 0x409) {
+	if s.matches(st) {
 		t.Fatal("lost service ignored")
 	}
-	for _, item := range menuItems(summarize(st, 0x409)) {
+	for _, item := range menuItems(summarize(st)) {
 		if (item.action == "stop" || item.action == "start" || item.action == "stopAll") && !item.disabled {
 			t.Fatal("offline connection command enabled")
 		}
@@ -70,7 +80,7 @@ func TestSameNameDifferentTypesInMenu(t *testing.T) {
 		{ID: "one", Name: "A & B", Kind: "wg", State: "off"},
 		{ID: "two", Name: "A & B", Kind: "xray", State: "off"},
 	}}
-	s := summarize(st, 0x409)
+	s := summarize(st)
 	items := menuItems(s)
 	for id, label := range map[string]string{"one": "A && B · WG", "two": "A && B · Xray"} {
 		found := false
@@ -84,7 +94,7 @@ func TestSameNameDifferentTypesInMenu(t *testing.T) {
 		}
 	}
 	st.Profiles[0].Kind = "awg"
-	if s.matches(st, 0x409) {
+	if s.matches(st) {
 		t.Fatal("profile type change ignored")
 	}
 }
@@ -94,7 +104,7 @@ func TestSingleModeTraySwitchAndPrivateTooltip(t *testing.T) {
 		{ID: "one", Name: "First", Active: true, State: "connected", Endpoint: "192.0.2.1:1234", ExternalIP: &model.ExternalIP{Address: "203.0.113.42", Country: "NL", City: "Amsterdam"}},
 		{ID: "two", Name: "Second", State: "off"},
 	}}
-	s := summarize(st, 0x409)
+	s := summarize(st)
 	if tip := tooltip(s); !strings.Contains(tip, "203.0.113.42 (NL, Amsterdam)") || strings.Contains(tip, "192.0.2.1") || strings.Contains(tip, "/ 5") {
 		t.Fatal("wrong location or endpoint exposed in tooltip")
 	}
@@ -111,13 +121,13 @@ func TestSingleModeTraySwitchAndPrivateTooltip(t *testing.T) {
 		t.Fatal("missing switch action")
 	}
 	st.Settings.HideExternalIP = true
-	if s.matches(st, 0x409) || strings.Contains(tooltip(summarize(st, 0x409)), "203.0.113.42") {
+	if s.matches(st) || strings.Contains(tooltip(summarize(st)), "203.0.113.42") {
 		t.Fatal("hidden address persisted")
 	}
 	st.Settings.HideExternalIP = false
 	st.Settings.MultiConnect = true
 	st.Selected = "two"
-	if s.matches(st, 0x409) || strings.Contains(tooltip(summarize(st, 0x409)), "Amsterdam") {
+	if s.matches(st) || strings.Contains(tooltip(summarize(st)), "Amsterdam") {
 		t.Fatal("information from another profile")
 	}
 }
