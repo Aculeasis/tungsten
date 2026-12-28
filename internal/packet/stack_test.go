@@ -1,12 +1,14 @@
 package packet
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net"
 	"net/netip"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"gvisor.dev/gvisor/pkg/buffer"
@@ -19,6 +21,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
+	"gvisor.dev/gvisor/pkg/waiter"
 )
 
 func testAddress(a netip.Addr) tcpip.Address {
@@ -175,4 +178,123 @@ func TestUserStackExchange(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A request can end in a FIN before the server starts sending its response.
+// Signal the half-close out of band so the upstream pipe remains writable.
+type requestConn struct {
+	net.Conn
+	ended chan struct{}
+}
+
+func (c *requestConn) CloseWrite() error {
+	close(c.ended)
+	return nil
+}
+
+func TestTCPUploadAndFinalResponse(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client, link := newIPv4TestClient(t, netip.MustParseAddr("192.0.2.10"))
+	defer func() { client.Close(); link.Close(); client.Wait() }()
+	a, server := net.Pipe()
+	defer server.Close()
+	upstream := &requestConn{a, make(chan struct{})}
+	route := Route{Profile: "test", Dial: func(context.Context, string, string) (net.Conn, error) {
+		return upstream, nil
+	}}
+	u, err := newUserStack(ctx, func(flowKey) (context.Context, Route, bool) {
+		return ctx, route, true
+	}, func(b []byte) { injectTestPacket(link, b) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer u.close()
+	pump := pumpTestPackets(ctx, link, u, ipv4.ProtocolNumber)
+	defer func() { cancel(); <-pump }()
+	dst := tcpip.FullAddress{NIC: 1, Addr: testAddress(netip.MustParseAddr("198.51.100.20")), Port: 4321}
+	app, err := gonet.DialContextTCP(ctx, client, dst, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	deadline, _ := ctx.Deadline()
+	_ = app.SetDeadline(deadline)
+	_ = server.SetDeadline(deadline)
+
+	// Send the request in two parts with a body larger than the relay buffer.
+	for _, part := range [][]byte{[]byte("header"), bytes.Repeat([]byte("body"), 22000)} {
+		if _, err := app.Write(part); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, len(part))
+		if _, err := io.ReadFull(server, buf); err != nil || !bytes.Equal(buf, part) {
+			t.Fatalf("upload mismatch: %v", err)
+		}
+	}
+	if err := app.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-upstream.ended:
+	case <-ctx.Done():
+		t.Fatal("request FIN not forwarded")
+	}
+	if _, err := server.Write([]byte("response")); err != nil {
+		t.Fatal(err)
+	}
+	server.Close()
+	if b, err := io.ReadAll(app); err != nil || string(b) != "response" {
+		t.Fatalf("final response: %q, %v", b, err)
+	}
+}
+
+type wakingEndpoint struct {
+	tcpip.Endpoint
+	chunk     string
+	eof       bool
+	moderated int
+}
+
+func (e *wakingEndpoint) Read(dst io.Writer, _ tcpip.ReadOptions) (tcpip.ReadResult, tcpip.Error) {
+	if e.eof {
+		return tcpip.ReadResult{}, &tcpip.ErrClosedForReceive{}
+	}
+	if e.chunk == "" {
+		return tcpip.ReadResult{}, &tcpip.ErrWouldBlock{}
+	}
+	n, _ := io.WriteString(dst, e.chunk)
+	e.chunk = ""
+	return tcpip.ReadResult{Count: n}, nil
+}
+
+func (e *wakingEndpoint) ModerateRecvBuf(n int) { e.moderated += n }
+
+func TestLocalEndpointReadNotifications(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ep := &wakingEndpoint{}
+		var q waiter.Queue
+		c := &localEndpoint{ep: ep, wq: &q}
+		var got bytes.Buffer
+		done := make(chan error, 1)
+		go func() { done <- c.copyTo(&got, false) }()
+		// Wait for the upload to release its buffer and block on the
+		// notification channel before each new write.
+		want := ""
+		for _, data := range []string{"head", "body", "end"} {
+			synctest.Wait()
+			if got.String() != want || ep.moderated != len(want) || q.IsEmpty() {
+				t.Fatalf("reader stalled or lost the receive-window update at %d bytes", len(want))
+			}
+			ep.chunk = data
+			want += data
+			q.Notify(waiter.EventIn)
+		}
+		synctest.Wait()
+		ep.eof = true
+		q.Notify(waiter.ReadableEvents) // FIN is readable even without a payload.
+		if err := <-done; err != nil || got.String() != want || ep.moderated != len(want) || !q.IsEmpty() {
+			t.Fatalf("reader did not drain before EOF: %v", err)
+		}
+	})
 }

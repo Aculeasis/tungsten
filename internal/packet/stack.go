@@ -189,8 +189,10 @@ func (c *cancelConn) Close() error {
 	return c.Conn.Close()
 }
 
-func (c *cancelConn) CloseWrite() error {
-	if w, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+func (c *cancelConn) CloseWrite() error { return closeWrite(c.Conn) }
+
+func closeWrite(c net.Conn) error {
+	if w, ok := c.(interface{ CloseWrite() error }); ok {
 		return w.CloseWrite()
 	}
 	return errors.ErrUnsupported
@@ -245,7 +247,7 @@ func (u *userStack) handleTCP(req *tcp.ForwarderRequest) {
 	if upstream == nil {
 		relayDNS(parent, local, route, key.network, dnsTimeout)
 	} else {
-		relay(ctx, local, upstream, false)
+		relay(ctx, &localEndpoint{local, ep, &wq}, upstream, false)
 	}
 	if u.finished != nil {
 		u.finished(key, parent)
@@ -325,70 +327,104 @@ func (u *userStack) handleUDP(req *udp.ForwarderRequest) bool {
 			local.Close()
 			return
 		}
-		relay(ctx, &localUDP{local, ep, &wq}, upstream, true)
+		relay(ctx, &localEndpoint{local, ep, &wq}, upstream, true)
 	}()
 	return true
 }
 
-var udpBuffers = sync.Pool{New: func() any { return new([65535]byte) }}
+var (
+	tcpBuffers = relayBuffers(32 * 1024) // same chunk size as io.Copy
+	udpBuffers = relayBuffers(65535)
+)
+
+func relayBuffers(n int) *sync.Pool {
+	return &sync.Pool{New: func() any {
+		b := make([]byte, n)
+		return &b
+	}}
+}
 
 // Only the non-DNS relay has a single reader with no read deadline.
 // Keep gonet for replies and Close, which wakes the endpoint reader.
-type localUDP struct {
-	*gonet.UDPConn
+type localEndpoint struct {
+	net.Conn
 	ep tcpip.Endpoint
 	wq *waiter.Queue
 }
 
-func (c *localUDP) copyTo(dst io.Writer) {
+func (c *localEndpoint) CloseWrite() error { return closeWrite(c.Conn) }
+
+func (c *localEndpoint) copyTo(dst io.Writer, datagram bool) error {
 	// Register before the first read, then drain even if several packets
 	// shared one notification. The first datagram may already be queued.
 	entry, ready := waiter.NewChannelEntry(waiter.ReadableEvents)
 	c.wq.EventRegister(&entry)
 	defer c.wq.EventUnregister(&entry)
 
+	pool := tcpBuffers
+	if datagram {
+		pool = udpBuffers
+	}
 	var data tcpip.SliceWriter
 	for {
-		buf := udpBuffers.Get().(*[65535]byte)
-		data = buf[:]
+		// Browser keep-alive connections can be idle for minutes. Do not
+		// keep a copy buffer per connection while waiting for input.
+		buf := pool.Get().(*[]byte)
+		data = *buf
 		res, err := c.ep.Read(&data, tcpip.ReadOptions{})
 		data = nil
-		var writeErr error
-		if err == nil {
-			// A reassembled datagram may span several writes into data.
-			_, writeErr = dst.Write(buf[:res.Count:res.Count])
-			clear(buf[:res.Count])
+		if err != nil {
+			pool.Put(buf)
+			switch err.(type) {
+			case *tcpip.ErrWouldBlock:
+				<-ready
+				continue
+			case *tcpip.ErrClosedForReceive:
+				return nil
+			default:
+				return errors.New(err.String())
+			}
 		}
-		udpBuffers.Put(buf)
-		if _, blocked := err.(*tcpip.ErrWouldBlock); blocked {
-			<-ready
-			continue
+		if !datagram && res.Count > 0 {
+			// Match gonet.TCPConn.Read's receive window autotuning.
+			c.ep.ModerateRecvBuf(res.Count)
 		}
-		if err != nil || writeErr != nil {
-			return
+		// A reassembled datagram may span several writes into data.
+		b := (*buf)[:res.Count:res.Count]
+		n, writeErr := dst.Write(b)
+		clear(b)
+		pool.Put(buf)
+		if writeErr != nil {
+			return writeErr
+		}
+		if n != res.Count {
+			return io.ErrShortWrite
 		}
 	}
 }
 
 // The capture idle clock covers both directions. A separate read deadline
 // on either socket would interrupt an active one-way stream.
-func copyDatagrams(dst, src net.Conn) {
-	if local, ok := src.(*localUDP); ok {
-		local.copyTo(dst)
-		return
+func copyFlow(dst, src net.Conn, datagram bool) error {
+	if local, ok := src.(*localEndpoint); ok {
+		return local.copyTo(dst, datagram)
 	}
-	buf := udpBuffers.Get().(*[65535]byte)
+	if !datagram {
+		_, err := io.Copy(dst, src)
+		return err
+	}
+	buf := udpBuffers.Get().(*[]byte)
 	defer func() {
-		clear(buf[:])
+		clear(*buf)
 		udpBuffers.Put(buf)
 	}()
 	for {
-		n, err := src.Read(buf[:])
+		n, err := src.Read(*buf)
 		if err != nil {
-			return
+			return err
 		}
-		if _, err := dst.Write(buf[:n]); err != nil {
-			return
+		if _, err := dst.Write((*buf)[:n]); err != nil {
+			return err
 		}
 	}
 }
@@ -403,16 +439,8 @@ func relay(ctx context.Context, local, upstream net.Conn, datagram bool) {
 	defer stop()
 	var linger *time.Timer // Written by the upload goroutine, read after done.
 	copyOne := func(dst, src net.Conn, upload bool) {
-		if datagram {
-			copyDatagrams(dst, src)
-			closeBoth()
-			return
-		}
-		if _, err := io.Copy(dst, src); err == nil {
-			var halfErr error = errors.ErrUnsupported
-			if w, ok := dst.(interface{ CloseWrite() error }); ok {
-				halfErr = w.CloseWrite()
-			}
+		if err := copyFlow(dst, src, datagram); err == nil && !datagram {
+			halfErr := closeWrite(dst)
 			if halfErr == nil {
 				return
 			}
