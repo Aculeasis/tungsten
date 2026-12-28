@@ -13,10 +13,10 @@ import (
 	"time"
 )
 
-func TestBatchCompactsDirectAndPreservesMetadata(t *testing.T) {
+func TestBatchBorrowsDirectRunsAndPreservesMetadata(t *testing.T) {
 	c, _ := testCapture(func(f Flow) Route { return Route{Block: f.Source.Port() == 12346} })
 	defer c.cancel()
-	var addr, out [3]divertAddress
+	var addr [3]divertAddress
 	var data []byte
 	var expected []byte
 	for i := 0; i < 3; i++ {
@@ -31,7 +31,11 @@ func TestBatchCompactsDirectAndPreservesMetadata(t *testing.T) {
 	calls := 0
 	var got []byte
 	var flags []uint32
-	err := c.processBatch(data, addr[:], out[:], func(p []byte, a []divertAddress) error {
+	err := c.processBatch(data, addr[:], func(p []byte, a []divertAddress) error {
+		i := 2 * calls
+		if len(a) != 1 || len(p) == 0 || i >= len(addr) || &a[0] != &addr[i] || &p[0] != &data[i*len(data)/len(addr)] {
+			t.Fatal("copied or reordered direct packet")
+		}
 		calls++
 		got = append(got, p...)
 		for _, address := range a {
@@ -100,8 +104,8 @@ func TestBatchRejectsInvalidLengths(t *testing.T) {
 	defer c.cancel()
 	p := syntheticPacket(4, 6, 2)
 	p[2], p[3] = 0, 1
-	var addr, out [1]divertAddress
-	if err := c.processBatch(p, addr[:], out[:], func([]byte, []divertAddress) error { t.Fatal("sent invalid batch"); return nil }); err == nil {
+	var addr [1]divertAddress
+	if err := c.processBatch(p, addr[:], func([]byte, []divertAddress) error { t.Fatal("sent invalid batch"); return nil }); err == nil {
 		t.Fatal("invalid packet accepted")
 	}
 }
@@ -115,7 +119,7 @@ func BenchmarkDirectBatch(b *testing.B) {
 		b.Run(name, func(b *testing.B) {
 			c, w := testCapture(func(Flow) Route { return Route{} })
 			defer c.cancel()
-			var addr, out [batchSize]divertAddress
+			var addr [batchSize]divertAddress
 			var packet []byte
 			for i := 0; i < batchSize; i++ {
 				packet = append(packet, syntheticPacket(4, 6, 0x10)...)
@@ -129,7 +133,7 @@ func BenchmarkDirectBatch(b *testing.B) {
 			for i := 0; i < b.N; i++ {
 				copy(data, packet)
 				if batch {
-					if err := c.processBatch(data, addr[:], out[:], send); err != nil {
+					if err := c.processBatch(data, addr[:], send); err != nil {
 						b.Fatal(err)
 					}
 				} else {

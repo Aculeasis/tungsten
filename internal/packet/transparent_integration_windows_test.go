@@ -133,7 +133,7 @@ func TestTransparentProfilesThroughSocks(t *testing.T) {
 	var tx atomic.Uint64
 	go func() {
 		defer close(pumpDone)
-		var addr, out [1]divertAddress
+		var addr [1]divertAddress
 		for {
 			p := link.ReadContext(pumpCtx)
 			if p == nil {
@@ -141,7 +141,7 @@ func TestTransparentProfilesThroughSocks(t *testing.T) {
 			}
 			v := p.ToView()
 			tx.Add(1)
-			err := c.processBatch(v.AsSlice(), addr[:], out[:], func([]byte, []divertAddress) error {
+			err := c.processBatch(v.AsSlice(), addr[:], func([]byte, []divertAddress) error {
 				// No direct route is expected in this test.
 				return fmt.Errorf("unexpected direct packet")
 			})

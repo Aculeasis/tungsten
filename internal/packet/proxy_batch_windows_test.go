@@ -194,11 +194,10 @@ func checkProxyBatch(t *testing.T, kind, network string) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		var out [1]divertAddress
 		for pkt := link.ReadContext(ctx); pkt != nil; pkt = link.ReadContext(ctx) {
 			addr := []divertAddress{{Flags: 1 << 17, Data: [64]byte{7}}}
 			v := pkt.ToView()
-			err := c.processBatch(v.AsSlice(), addr, out[:], func([]byte, []divertAddress) error {
+			err := c.processBatch(v.AsSlice(), addr, func([]byte, []divertAddress) error {
 				return errors.New("Load.exe bypassed its proxy")
 			})
 			v.Release()

@@ -358,14 +358,14 @@ func (c *Capture) confirmOwner(key flowKey, pid uint32, lookup func(Flow) uint32
 func (c *Capture) readNetwork() {
 	defer c.workers.Done()
 	buf := make([]byte, 65575+(batchSize-1)*1500)
-	var addresses, outgoing [batchSize]divertAddress
+	var addresses [batchSize]divertAddress
 	for {
 		n, count, err := c.driver.receiveBatch(buf, addresses[:])
 		if err != nil {
 			c.fail("receive network packets", err)
 			return
 		}
-		if err = c.processBatch(buf[:n], addresses[:count], outgoing[:], c.driver.injectBatch); err != nil {
+		if err = c.processBatch(buf[:n], addresses[:count], c.driver.injectBatch); err != nil {
 			c.fail("process network batch", err)
 			return
 		}
@@ -375,38 +375,31 @@ func (c *Capture) readNetwork() {
 	}
 }
 
-// processBatch compacts only direct packets. Each packet retains its own
-// address metadata and relative order. No timer or queue fill is involved.
-func (c *Capture) processBatch(data []byte, addresses, outgoing []divertAddress, send func([]byte, []divertAddress) error) error {
-	if len(addresses) > len(outgoing) {
-		return errPacket
-	}
-	offset, written, start, count := 0, 0, 0, 0
+// Send each contiguous run of direct packets from the receive buffer. The
+// driver consumes both slices synchronously before the buffer is reused.
+func (c *Capture) processBatch(data []byte, addresses []divertAddress, send func([]byte, []divertAddress) error) error {
+	offset, start, first := 0, 0, 0
 	for i := range addresses {
 		length := wirePacketLength(data[offset:])
 		if length == 0 {
 			return errPacket
 		}
-		p := data[offset : offset+length]
-		if c.classifyPacket(p, &addresses[i]) {
-			copy(data[written:], p)
-			written += length
-			outgoing[count] = addresses[i]
-			count++
-		} else if count != 0 {
-			// Do not hold direct traffic behind unrelated tunnel processing.
-			if err := send(data[start:written], outgoing[:count]); err != nil {
-				return err
+		end := offset + length
+		if !c.classifyPacket(data[offset:end], &addresses[i]) {
+			if first < i {
+				if err := send(data[start:offset], addresses[first:i]); err != nil {
+					return err
+				}
 			}
-			start, count = written, 0
+			start, first = end, i+1
 		}
-		offset += length
+		offset = end
 	}
 	if offset != len(data) {
 		return errPacket
 	}
-	if count != 0 {
-		return send(data[start:written], outgoing[:count])
+	if first < len(addresses) {
+		return send(data[start:], addresses[first:])
 	}
 	return nil
 }
@@ -479,23 +472,30 @@ func (c *Capture) classifyPacket(b []byte, addr *divertAddress) bool {
 	if err != nil {
 		return false
 	}
-	var reopen bool
+	var reopen, cached, blocked, closed, tunneled bool
+	dnsDatagram := p.protocol == 17 && p.first && p.flow.Destination.Port() == 53
 	var events uint64
 	if p.first {
 		key = keyFor(p.flow)
 		c.mu.RLock()
 		s = c.flows[key]
-		events = c.ownerEvents[byte(key.source.Port())]
 		// A retransmitted SYN has the same initial sequence number. A new
 		// connection may reuse the tuple while the old entry is still cached.
 		reopen = s != nil && p.protocol == 6 && p.tcpFlags&0x12 == 0x02 &&
 			(!s.hasSYN || s.initialSeq != p.tcpSequence)
+		// Ordinary cache hits need only one synchronized snapshot. DNS can
+		// block on owner lookup and must re-read the decision afterwards.
+		if s != nil && !reopen && !dnsDatagram {
+			cached = true
+			blocked, closed, tunneled = s.route.Block, s.closed || s.checking, s.route.Profile != ""
+		} else {
+			events = c.ownerEvents[byte(key.source.Port())]
+		}
 		c.mu.RUnlock()
 	}
 	// A UDP resolver can reuse a port without a socket CONNECT event. Check
 	// ownership on each DNS datagram before trusting a cached direct route.
 	f := p.flow
-	dnsDatagram := p.protocol == 17 && p.first && f.Destination.Port() == 53
 	if dnsDatagram {
 		f = c.identify(f)
 		reopen = s != nil && (s.flow.PID != f.PID || s.flow.App != f.App)
@@ -575,21 +575,21 @@ func (c *Capture) classifyPacket(b []byte, addr *divertAddress) bool {
 			break
 		}
 	}
-	// The route may change during invalidation. Copy it under the read lock.
-	c.mu.RLock()
-	route := s.route
-	closed := s.closed || s.checking
-	c.mu.RUnlock()
+	if !cached {
+		c.mu.RLock()
+		blocked, closed, tunneled = s.route.Block, s.closed || s.checking, s.route.Profile != ""
+		c.mu.RUnlock()
+	}
 	touch(&s.last, now)
 	iface := binary.LittleEndian.Uint64(addr.Data[:8])
 	if iface != s.iface.Load() {
 		s.iface.Store(iface)
 	}
 	if p.protocol == 6 {
-		if p.tcpFlags&0x16 == 0x10 && !s.established.Load() && !closed && !route.Block {
+		if p.tcpFlags&0x16 == 0x10 && !s.established.Load() && !closed && !blocked {
 			// Only the client can confirm that a tunneled SYN-ACK reached
 			// it. Direct return packets never go through this stack.
-			if route.Profile == "" {
+			if !tunneled {
 				s.established.Store(true)
 			} else if ack := s.synAck.Load(); ack != 0 && p.tcpAck == uint32(ack) && s.matchesSYN(p.tcpSequence) {
 				s.established.Store(true)
@@ -599,13 +599,13 @@ func (c *Capture) classifyPacket(b []byte, addr *divertAddress) bool {
 			c.reset(s, now)
 		}
 	}
-	if p.fragment && p.first && !closed && !route.Block {
+	if p.fragment && p.first && !closed && !blocked {
 		c.rememberFragment(c.fragments, p.fragmentKey(), fragmentState{key, s, *addr, now})
 	}
-	if route.Block || closed {
+	if blocked || closed {
 		return false
 	}
-	if route.Profile == "" {
+	if !tunneled {
 		return true
 	}
 	if !p.fragment && !c.wire.fixChecksums(b, addr) {

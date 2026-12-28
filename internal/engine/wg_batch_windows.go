@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"sync"
+	"sync/atomic"
 
 	"github.com/amnezia-vpn/amneziawg-go/v3/tun"
 	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
@@ -23,10 +24,11 @@ type wgQueueDevice interface {
 // netTun forwards each frame via a separate view and an unbuffered channel.
 type wgBatchTUN struct {
 	wgQueueDevice
-	link   *channel.Endpoint
-	limit  int
-	space  *sync.Cond
-	closed bool // guarded by space.L
+	link    atomic.Pointer[channel.Endpoint]
+	waiting atomic.Int32
+	limit   int
+	space   *sync.Cond
+	closed  bool // guarded by space.L
 }
 
 func batchWGReads(dev tun.Device, bindLimit int) tun.Device {
@@ -39,10 +41,9 @@ func batchWGReads(dev tun.Device, bindLimit int) tun.Device {
 		limit:         min(wgReadBatch, bindLimit),
 		space:         sync.NewCond(new(sync.Mutex)),
 	}
-	// Publish the link before the first notification can inspect the queue.
-	d.space.L.Lock()
-	d.link = q.SetWriteNotify(d)
-	d.space.L.Unlock()
+	// SetWriteNotify can call back before it returns. At that point
+	// the reader cannot have started and must not be waited on.
+	d.link.Store(q.SetWriteNotify(d))
 	return d
 }
 
@@ -51,10 +52,18 @@ func (d *wgBatchTUN) BatchSize() int { return d.limit }
 // gVisor calls this after enqueueing, outside the queue lock. Keep backpressure
 // on busy senders long before the 1024-slot link would start dropping traffic.
 func (d *wgBatchTUN) WriteNotify() {
+	link := d.link.Load()
+	if link == nil || link.NumQueued() < 2*wgReadBatch {
+		return
+	}
 	d.space.L.Lock()
-	for !d.closed && d.link.NumQueued() >= 2*wgReadBatch {
+	// Register before checking queue depth again. A concurrent reader
+	// either sees the waiter or has already made space.
+	d.waiting.Add(1)
+	for !d.closed && link.NumQueued() >= 2*wgReadBatch {
 		d.space.Wait()
 	}
+	d.waiting.Add(-1)
 	d.space.L.Unlock()
 }
 
@@ -63,11 +72,15 @@ func (d *wgBatchTUN) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 		return 0, io.ErrShortBuffer
 	}
 	// Close on the underlying device closes the link and drains pending packets.
-	p := d.link.ReadContext(context.Background())
+	link := d.link.Load()
+	p := link.ReadContext(context.Background())
 	if p == nil {
 		return 0, os.ErrClosed
 	}
 	defer func() {
+		if d.waiting.Load() == 0 {
+			return
+		}
 		d.space.L.Lock()
 		d.space.Broadcast()
 		d.space.L.Unlock()
@@ -89,7 +102,7 @@ func (d *wgBatchTUN) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 		if i+1 == d.limit || i+1 == len(bufs) {
 			return i + 1, nil
 		}
-		p = d.link.Read()
+		p = link.Read()
 		if p == nil {
 			return i + 1, nil
 		}

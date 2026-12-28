@@ -182,6 +182,9 @@ func (d *divertDriver) inject(data []byte, addr *divertAddress) error {
 }
 
 func (d *divertDriver) fixChecksums(data []byte, addr *divertAddress) bool {
+	if completeIPv4(data, addr) {
+		return true
+	}
 	if len(data) == 0 {
 		return false
 	}

@@ -166,3 +166,61 @@ func TestWGReadObserver(t *testing.T) {
 		t.Fatal("observer failed to expose live MTU and queue")
 	}
 }
+
+type immediateNotifyTUN struct{ *testQueueTUN }
+
+func (q immediateNotifyTUN) SetWriteNotify(w channel.Notification) *channel.Endpoint {
+	w.WriteNotify()
+	return q.testQueueTUN.SetWriteNotify(w)
+}
+
+func TestWGReadConcurrentWriters(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := immediateNotifyTUN{&testQueueTUN{ep: channel.New(1024, 1400, "")}}
+		d := batchWGReads(q, wgReadBatch)
+		defer d.Close()
+		const writers, packets = 4, 200
+		done := make(chan bool, writers)
+		for id := range writers {
+			go func() {
+				for i := range packets {
+					if !q.push(byte(id), byte(i)) {
+						done <- false
+						return
+					}
+				}
+				done <- true
+			}()
+		}
+		synctest.Wait()
+		// Enqueue precedes notification. Each additional writer may have
+		// placed one frame before observing the threshold.
+		if n := q.ep.NumQueued(); n < 2*wgReadBatch || n >= 2*wgReadBatch+writers || len(done) != 0 {
+			t.Fatalf("unexpected queue depth %d with %d completed writers", n, len(done))
+		}
+		var next [writers]int
+		var bufs [wgReadBatch][]byte
+		var sizes [wgReadBatch]int
+		for i := range bufs {
+			bufs[i] = make([]byte, 3)
+		}
+		for left := writers * packets; left > 0; {
+			n, err := d.Read(bufs[:], sizes[:], 0)
+			if err != nil || n == 0 || n > left {
+				t.Fatal(n, err)
+			}
+			for i, b := range bufs[:n] {
+				if sizes[i] != 3 || int(b[1]) >= writers || next[b[1]] != int(b[2]) {
+					t.Fatal("unexpected frame", b)
+				}
+				next[b[1]]++
+			}
+			left -= n
+		}
+		for range writers {
+			if !<-done {
+				t.Fatal("writer failed")
+			}
+		}
+	})
+}
