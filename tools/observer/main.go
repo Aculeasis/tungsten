@@ -86,7 +86,12 @@ func prepare(root, source string) (err error) {
 		return e
 	}
 	if e = insert(copyDir, "device/receive.go", "7c6fc340ca7d3fbc5fb60dde0a3921505b12d37078218eb886b02d60f6cbafdc",
-		"\t\t\tvalidTailPacket = i\n", "\t\t\tif observe := peer.tungstenRX.Load(); observe != nil { (*observe)(elem.keypair.localIndex, elem.counter) }\n\t\t\tvalidTailPacket = i\n", ""); e != nil {
+		"\t\t\tvalidTailPacket = i\n", "\t\t\tif observe := peer.tungstenRX.Load(); observe != nil { (*observe)(elem.keypair.localIndex, elem.counter) }\n\t\t\tvalidTailPacket = i\n", "",
+		headerImport, localHeaderCipher("packet")); e != nil {
+		return e
+	}
+	if e = insert(copyDir, "device/send.go", "0829e075f86659e0a779b697f827898befdd81593fd4ed2381f2af170649c60d",
+		"", "", "", headerImport, localHeaderCipher("crypt")); e != nil {
 		return e
 	}
 	// The stock netstack hides its gVisor link and reports the startup
@@ -150,6 +155,31 @@ func (d *Device) SetTunnelMTU(n int) bool {
 	}
 	_, err = fmt.Println(filepath.Join(dir, "observer.mod"))
 	return err
+}
+
+var headerImport = [2]string{
+	`"golang.org/x/crypto/chacha20poly1305"`,
+	`"golang.org/x/crypto/chacha20"
+	"golang.org/x/crypto/chacha20poly1305"`,
+}
+
+// Keep the lifetime of the AWG header cipher within one packet. The upstream
+// HeaderProtectionCipher returns a pointer across a non-inlinable call, which
+// forces one heap allocation on every send and receive. Use the same library
+// constructor under the same read lock at the two hot call sites. Handshakes
+// on the send side still use the original helper.
+func localHeaderCipher(buf string) [2]string {
+	salt := buf + "[:HeaderCipherNonceSize]"
+	return [2]string{
+		"\t\t\tcip, err := device.HeaderProtectionCipher(" + salt + ")",
+		`			var cip *chacha20.Cipher
+			var err error
+			device.headerProtection.RLock()
+			if !device.headerProtection.key.IsZero() {
+				cip, err = chacha20.NewUnauthenticatedCipher(device.headerProtection.key[:], ` + salt + `)
+			}
+			device.headerProtection.RUnlock()`,
+	}
 }
 
 func treeHash(dir string) (string, error) {

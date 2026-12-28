@@ -146,18 +146,18 @@ func testWGPair(t *testing.T, extra, serverExtra string, discovery mtuDiscovery)
 	a, b := key(), key()
 	binds := bindtest.NewChannelBinds()
 	loss := &testLoss{Bind: binds[1]}
-	ip := netip.MustParseAddr("192.0.2.2")
-	tunnel, stack, e := netstack.CreateNetTUN([]netip.Addr{ip}, nil, 1420)
+	ips := []netip.Addr{netip.MustParseAddr("192.0.2.2"), netip.MustParseAddr("2001:db8::2")}
+	tunnel, stack, e := netstack.CreateNetTUN(ips, nil, 1420)
 	if e != nil {
 		t.Fatal(e)
 	}
 	server := device.NewDevice(&testServerTUN{tunnel, loss}, loss, device.NewLogger(device.LogLevelSilent, ""))
 	t.Cleanup(server.Close)
-	if server.IpcSet(fmt.Sprintf("private_key=%x\n%spublic_key=%x\nallowed_ip=192.0.2.1/32\n", b.Bytes(), serverExtra, a.PublicKey().Bytes())) != nil || server.Up() != nil {
+	if server.IpcSet(fmt.Sprintf("private_key=%x\n%spublic_key=%x\nallowed_ip=192.0.2.1/32\nallowed_ip=2001:db8::1/128\n", b.Bytes(), serverExtra, a.PublicKey().Bytes())) != nil || server.Up() != nil {
 		t.Fatal("server configuration")
 	}
 	enc := base64.StdEncoding.EncodeToString
-	src := fmt.Sprintf("[Interface]\nAddress = 192.0.2.1/32\nDNS = 192.0.2.2\nPrivateKey = %s\n%s[Peer]\nPublicKey = %s\nEndpoint = 127.0.0.1:1\nAllowedIPs = 192.0.2.2/32\n", enc(a.Bytes()), extra, enc(b.PublicKey().Bytes()))
+	src := fmt.Sprintf("[Interface]\nAddress = 192.0.2.1/32, 2001:db8::1/128\nDNS = 192.0.2.2\nPrivateKey = %s\n%s[Peer]\nPublicKey = %s\nEndpoint = 127.0.0.1:1\nAllowedIPs = 192.0.2.2/32, 2001:db8::2/128\n", enc(a.Bytes()), extra, enc(b.PublicKey().Bytes()))
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	client := &Session{ctx: ctx, cancel: cancel, wg: true, state: "starting"}
 	t.Cleanup(client.Close)
@@ -179,6 +179,50 @@ func waitWGConnected(t *testing.T, client *Session) {
 			t.Fatal("handshake timeout")
 		case <-time.After(10 * time.Millisecond):
 		}
+	}
+}
+
+func TestWGDatagramDestination(t *testing.T) {
+	t.Parallel()
+	client, stack, _ := testWGPair(t, "MTU = 1420\n", "", mtuDiscovery{})
+	waitWGConnected(t, client)
+	dst := netip.MustParseAddrPort("[2001:db8::2]:5000")
+	peer, err := stack.ListenUDPAddrPort(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	ctx, cancel := context.WithCancel(client.ctx)
+	cancel()
+	if c, err := client.Dial(ctx, "udp", dst.String()); c != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled UDP dial: %v", err)
+	}
+	for _, network := range []string{"tcp", "udp"} {
+		if c, err := client.Dial(client.ctx, network, "invalid.example:5000"); err == nil || c != nil {
+			t.Fatalf("%s accepted a non-numeric address", network)
+		}
+	}
+	c, err := client.Dial(client.ctx, "udp", dst.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	deadline, _ := client.ctx.Deadline()
+	peer.SetDeadline(deadline)
+	c.SetDeadline(deadline)
+	if _, err := c.Write([]byte("query")); err != nil {
+		t.Fatal(err)
+	}
+	var data [64]byte
+	n, addr, err := peer.ReadFrom(data[:])
+	if err != nil || string(data[:n]) != "query" {
+		t.Fatalf("IPv6 request: %v", err)
+	}
+	if _, err := peer.WriteTo([]byte("answer"), addr); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := c.Read(data[:]); err != nil || string(data[:n]) != "answer" {
+		t.Fatalf("IPv6 response: %v", err)
 	}
 }
 
@@ -296,15 +340,21 @@ func TestWGAdaptiveMTU(t *testing.T) {
 }
 
 func TestWGMeasurements(t *testing.T) {
-	for _, variant := range []string{"wg", "awg"} {
+	for _, variant := range []string{"wg", "awg", "awg-protected"} {
 		t.Run(variant, func(t *testing.T) {
 			t.Parallel()
 			var extra, serverExtra string
 			wantMTU := 1420 // The loopback route has no finite MTU.
-			if variant == "awg" {
+			if variant != "wg" {
 				extra = "S4 = 20\nH1 = 101\nH2 = 102\nH3 = 103\nH4 = 104\nContentPaddingAddition = 12\nRandomTrailers = true\n"
 				serverExtra = "s4=20\nh1=101\nh2=102\nh3=103\nh4=104\ncontent_padding_addition=12\nrandom_trailers=1\n"
 				wantMTU -= 20
+			}
+			if variant == "awg-protected" {
+				var key [32]byte
+				rand.Read(key[:])
+				extra += "S1 = 12\nS2 = 12\nS3 = 12\nHeaderProtectionKey = " + base64.StdEncoding.EncodeToString(key[:]) + "\n"
+				serverExtra += fmt.Sprintf("s1=12\ns2=12\ns3=12\nheader_protection_key=%x\n", key)
 			}
 			client, stack, loss := testWGPair(t, extra, serverExtra, mtuDiscovery{readRouteLimits, checkPathMTU})
 			waitWGConnected(t, client)

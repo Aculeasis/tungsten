@@ -206,21 +206,35 @@ func (s *Session) openWGUsing(c *conf.Config, bind conn.Bind, discovery mtuDisco
 		mtu.sized = make(chan struct{})
 	}
 	s.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
-		if _, e := netip.ParseAddrPort(address); e != nil {
+		dst, err := netip.ParseAddrPort(address)
+		if err != nil {
 			return nil, model.Problem("invalidDestination")
+		}
+		// Session.Dial has checked both contexts. A connected UDP endpoint
+		// is created synchronously, with no lookup or handshake to cancel.
+		if network == "udp" {
+			conn, err := stack.DialUDPAddrPort(netip.AddrPort{}, dst)
+			if err != nil {
+				return nil, err
+			}
+			return conn, nil
 		}
 		ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
 		stop := context.AfterFunc(s.ctx, cancel)
 		defer stop()
-		if mtu.sized != nil && network == "tcp" {
+		if mtu.sized != nil {
 			select {
 			case <-mtu.sized:
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
 		}
-		return stack.DialContext(ctx, network, address)
+		conn, err := stack.DialContextTCPAddrPort(ctx, dst)
+		if err != nil {
+			return nil, err
+		}
+		return conn, nil
 	}
 	s.dialHTTPS = func(ctx context.Context, host string) (net.Conn, error) {
 		return stack.DialContext(ctx, "tcp", host+":443")

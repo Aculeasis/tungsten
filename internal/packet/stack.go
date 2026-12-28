@@ -325,16 +325,58 @@ func (u *userStack) handleUDP(req *udp.ForwarderRequest) bool {
 			local.Close()
 			return
 		}
-		relay(ctx, local, upstream, true)
+		relay(ctx, &localUDP{local, ep, &wq}, upstream, true)
 	}()
 	return true
 }
 
 var udpBuffers = sync.Pool{New: func() any { return new([65535]byte) }}
 
+// Only the non-DNS relay has a single reader with no read deadline.
+// Keep gonet for replies and Close, which wakes the endpoint reader.
+type localUDP struct {
+	*gonet.UDPConn
+	ep tcpip.Endpoint
+	wq *waiter.Queue
+}
+
+func (c *localUDP) copyTo(dst io.Writer) {
+	// Register before the first read, then drain even if several packets
+	// shared one notification. The first datagram may already be queued.
+	entry, ready := waiter.NewChannelEntry(waiter.ReadableEvents)
+	c.wq.EventRegister(&entry)
+	defer c.wq.EventUnregister(&entry)
+
+	var data tcpip.SliceWriter
+	for {
+		buf := udpBuffers.Get().(*[65535]byte)
+		data = buf[:]
+		res, err := c.ep.Read(&data, tcpip.ReadOptions{})
+		data = nil
+		var writeErr error
+		if err == nil {
+			// A reassembled datagram may span several writes into data.
+			_, writeErr = dst.Write(buf[:res.Count:res.Count])
+			clear(buf[:res.Count])
+		}
+		udpBuffers.Put(buf)
+		if _, blocked := err.(*tcpip.ErrWouldBlock); blocked {
+			<-ready
+			continue
+		}
+		if err != nil || writeErr != nil {
+			return
+		}
+	}
+}
+
 // The capture idle clock covers both directions. A separate read deadline
 // on either socket would interrupt an active one-way stream.
 func copyDatagrams(dst, src net.Conn) {
+	if local, ok := src.(*localUDP); ok {
+		local.copyTo(dst)
+		return
+	}
 	buf := udpBuffers.Get().(*[65535]byte)
 	defer func() {
 		clear(buf[:])
