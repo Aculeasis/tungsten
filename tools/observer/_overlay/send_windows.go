@@ -12,32 +12,107 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// RIOSendEx owns the entire registration until its completion is dequeued.
+// Pack two independent 2 KiB registrations per 4 KiB page. Keep the RIO_BUF
+// pairs in a separate tail of the same VirtualAlloc, outside the Go heap.
+type sendStorage struct {
+	packets [packetsPerRing]ringPacket
+	buffers [packetsPerRing]struct{ data, addr winrio.Buffer }
+}
+
+// Start with four batches per address family. Keep the full virtual address
+// range stable so a busy socket can grow without moving any in-flight sends.
+const sendChunk = 4 * receiveBatchSize
+
 // Keep a fixed scratch area per socket. Do not clear an entire 1024-entry
 // completion array on the stack and poll the CQ for every single datagram.
 type sendQueue struct {
-	results [64]winrio.Result
-	free    [packetsPerRing]uint16
-	inUse   [packetsPerRing]bool
-	count   int
-	posted  int
-	stalled bool
+	storage    *sendStorage
+	registered int
+	results    [64]winrio.Result
+	free       [packetsPerRing]uint16
+	inUse      [packetsPerRing]bool
+	count      int
+	posted     int
+	stalled    bool
+	limited    bool
 }
 
-func (q *sendQueue) reset() {
-	*q = sendQueue{count: packetsPerRing}
-	for i := range q.free {
-		q.free[i] = uint16(packetsPerRing - 1 - i)
+func (af *afWinRingBind) openSendQueue() error {
+	if err := af.reserveSendStorage(); err != nil {
+		return err
 	}
+	if err := af.outgoing.grow(winrio.RegisterPointer); err != nil {
+		return err
+	}
+	return af.tx.openCompletionQueue()
+}
+
+func (af *afWinRingBind) reserveSendStorage() error {
+	base, err := windows.VirtualAlloc(0, unsafe.Sizeof(sendStorage{}), windows.MEM_RESERVE, windows.PAGE_READWRITE)
+	if err != nil {
+		return err
+	}
+	// ringBuffer.CloseAndZero owns the allocation even on partial Open.
+	af.tx.packets = base
+	s := (*sendStorage)(unsafe.Pointer(base))
+	af.outgoing = sendQueue{storage: s}
+	_, err = windows.VirtualAlloc(base+unsafe.Offsetof(s.buffers), unsafe.Sizeof(s.buffers), windows.MEM_COMMIT, windows.PAGE_READWRITE)
+	return err
+}
+
+func (q *sendQueue) grow(register func(unsafe.Pointer, uint32) (winrio.BufferId, error)) error {
+	const stride = unsafe.Sizeof(ringPacket{})
+	// Before the first commit even a compiler-generated nil check on the
+	// storage's first page would fault. Compute the offset without a load.
+	base := uintptr(unsafe.Pointer(q.storage)) + unsafe.Offsetof(sendStorage{}.packets)
+	start := base + uintptr(q.registered)*stride
+	n := min(sendChunk, packetsPerRing-q.registered)
+	if _, err := windows.VirtualAlloc(start, uintptr(n)*stride, windows.MEM_COMMIT, windows.PAGE_READWRITE); err != nil {
+		return err
+	}
+	return q.register(n, register)
+}
+
+func (q *sendQueue) register(n int, register func(unsafe.Pointer, uint32) (winrio.BufferId, error)) error {
+	s := q.storage
+	for range n {
+		i := q.registered
+		p := &s.packets[i]
+		id, err := register(unsafe.Pointer(p), uint32(unsafe.Sizeof(*p)))
+		if err != nil {
+			return os.NewSyscallError("RIORegisterBuffer", err)
+		}
+		s.buffers[i].data = winrio.Buffer{Id: id, Offset: uint32(unsafe.Offsetof(p.data))}
+		s.buffers[i].addr = winrio.Buffer{Id: id, Offset: uint32(unsafe.Offsetof(p.addr)), Length: uint32(unsafe.Sizeof(p.addr))}
+		q.free[q.count] = uint16(i)
+		q.count++
+		q.registered++
+	}
+	return nil
+}
+
+// Called only after draining both queues, or before creating the RQ.
+func (q *sendQueue) unregister(deregister func(winrio.BufferId)) {
+	for i := range q.registered {
+		deregister(q.storage.buffers[i].data.Id)
+	}
+	q.registered = 0
+	q.storage = nil
 }
 
 // Each request carries the index of its registered buffer plus one. Only
 // a completion for that index makes it safe to overwrite the buffer.
 func (q *sendQueue) reclaim(r *ringBuffer) error {
 	n := winrio.DequeueCompletion(r.cq, q.results[:])
+	return q.complete(q.results[:n])
+}
+
+func (q *sendQueue) complete(results []winrio.Result) error {
 	var err error
-	for _, result := range q.results[:n] {
+	for _, result := range results {
 		tag := result.RequestContext
-		if tag == 0 || tag > packetsPerRing || !q.inUse[tag-1] {
+		if tag == 0 || tag > uint64(q.registered) || !q.inUse[tag-1] {
 			err = io.ErrNoProgress
 			continue
 		}
@@ -86,6 +161,11 @@ func (b *WinRingBind) Send(bufs [][]byte, dst Endpoint) error {
 			if err := q.reclaim(&af.tx); err != nil {
 				return err
 			}
+			if q.count == 0 && q.registered < packetsPerRing && !q.limited {
+				// Only grow after a full ring survives a completion poll. A
+				// partial allocation still leaves every successful slot usable.
+				q.limited = q.grow(winrio.RegisterPointer) != nil
+			}
 			if q.count == 0 {
 				// Peer.SendBuffers holds the device lock needed to reach Close.
 				// Only poll when the entire ring is busy. No TX notification
@@ -125,20 +205,27 @@ func (af *afWinRingBind) submit(bufs [][]byte, dst *WinRingEndpoint) error {
 			continue
 		}
 		slot := q.free[q.count-1]
-		off := uintptr(slot) * unsafe.Sizeof(ringPacket{})
-		p := (*ringPacket)(unsafe.Pointer(af.tx.packets + off))
+		p := &q.storage.packets[slot]
 		p.addr = *dst
 		copy(p.data[:], buf)
-		payload := winrio.Buffer{Id: af.tx.id, Offset: uint32(off + unsafe.Offsetof(p.data)), Length: uint32(len(buf))}
-		addr := winrio.Buffer{Id: af.tx.id, Offset: uint32(off + unsafe.Offsetof(p.addr)), Length: uint32(unsafe.Sizeof(p.addr))}
-		if err := winrio.SendEx(af.rq, &payload, 1, nil, &addr, nil, nil, 0, uintptr(slot)+1); err != nil {
-			// A rejected request leaves the slot free for the next datagram.
+		desc := &q.storage.buffers[slot]
+		desc.data.Length = uint32(len(buf))
+		err := winrio.SendEx(af.rq, &desc.data, 1, nil, &desc.addr, nil, nil, 0, uintptr(slot)+1)
+		if !q.submitted(slot, err) {
 			sendErr = err
-			continue
 		}
-		q.count--
-		q.inUse[slot] = true
-		q.posted++
 	}
 	return sendErr
+}
+
+// WSA_IO_PENDING, like immediate success, promises a completion. Only a
+// synchronous rejection leaves the slot free for the next datagram.
+func (q *sendQueue) submitted(slot uint16, err error) bool {
+	if err != nil && err != windows.ERROR_IO_PENDING {
+		return false
+	}
+	q.count--
+	q.inUse[slot] = true
+	q.posted++
+	return true
 }

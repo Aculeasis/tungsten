@@ -51,19 +51,20 @@ func (af *afWinRingBind) releaseRings() error {
 	}
 	af.sock = 0
 	if af.rq != 0 {
-		if err := drainCompletions(af.rx.cq, af.incoming.outstanding); err != nil {
+		if err := drainCompletions(af.rx.cq, af.incoming.outstanding, nil); err != nil {
 			return err
 		}
-		if err := drainCompletions(af.tx.cq, packetsPerRing-af.outgoing.count); err != nil {
+		if err := drainCompletions(af.tx.cq, af.outgoing.registered-af.outgoing.count, &af.outgoing); err != nil {
 			return err
 		}
 		af.rq = 0
 	}
+	af.outgoing.unregister(winrio.DeregisterBuffer)
 	af.CloseAndZero()
 	return nil
 }
 
-func drainCompletions(cq winrio.Cq, count int) error {
+func drainCompletions(cq winrio.Cq, count int, tx *sendQueue) error {
 	if count < 0 || count > packetsPerRing {
 		return io.ErrNoProgress
 	}
@@ -76,6 +77,10 @@ func drainCompletions(cq winrio.Cq, count int) error {
 				return os.NewSyscallError("RIODequeueCompletion", os.ErrDeadlineExceeded)
 			}
 			time.Sleep(time.Millisecond)
+		} else if tx != nil {
+			if err := tx.complete(results[:n]); err != nil {
+				return err
+			}
 		}
 		count -= int(n)
 	}

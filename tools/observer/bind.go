@@ -15,6 +15,9 @@ var rioReceiver []byte
 //go:embed _overlay/send_windows.go
 var rioSender []byte
 
+//go:embed _overlay/send_windows_test.go
+var rioSenderTests []byte
+
 //go:embed _overlay/close_windows.go
 var rioLifecycle []byte
 
@@ -71,7 +74,8 @@ func (bind *WinRingBind) SetBindControl(control func(uintptr) error) {
 	}
 	err = windows.Bind(bind.sock, sa)`},
 		[2]string{"// TODO: implement batching in and out of the ring\n\treturn 1", "return receiveBatchSize"},
-		[2]string{"err = bind.tx.Open()", "bind.incoming = receiveQueue{}\n\tbind.outgoing.reset()\n\terr = bind.tx.Open()"},
+		[2]string{"ring.iocp, err = windows.CreateIoCompletionPort(", "return ring.openCompletionQueue()\n}\n\nfunc (ring *ringBuffer) openCompletionQueue() error {\n\tvar err error\n\tring.iocp, err = windows.CreateIoCompletionPort("},
+		[2]string{"err = bind.tx.Open()", "bind.incoming = receiveQueue{}\n\terr = bind.openSendQueue()"},
 		[2]string{"type WinRingBind struct {", "type WinRingBind struct {\n\tlifecycle sync.Mutex\n\tcloseErr error"},
 		[2]string{"func (bind *WinRingBind) Open(", "func (bind *WinRingBind) openRings("},
 		[2]string{"func (bind *WinRingBind) Close()", "func (bind *WinRingBind) closeRings()"},
@@ -90,7 +94,10 @@ func (bind *afWinRingBind) submitReceive(packet *ringPacket) error {`},
 	if err := os.WriteFile(filepath.Join(root, "conn", "tungsten_close_windows.go"), rioLifecycle, 0600); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(root, "conn", "tungsten_send_windows.go"), rioSender, 0600)
+	if err := os.WriteFile(filepath.Join(root, "conn", "tungsten_send_windows.go"), rioSender, 0600); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(root, "conn", "tungsten_send_windows_test.go"), rioSenderTests, 0600)
 }
 
 func receiveEdit(family string) [2]string {

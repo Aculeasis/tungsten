@@ -292,6 +292,8 @@ try {
     $env:TUNGSTEN_TEST_DLL = Join-Path $stage 'WinDivert.dll'
     if ($Test) {
         Invoke-GoTool test @flags -count=1 ./...
+        # The generated conn package is outside the root module's ./... pattern.
+        Invoke-GoTool test @flags -count=1 -run '^TestTungstenSend' github.com/amnezia-vpn/amneziawg-go/v3/conn
         Invoke-GoTool vet @flags ./...
     } else {
         Invoke-GoTool test @flags -count=1 ./internal/locales
