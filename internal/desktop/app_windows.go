@@ -45,6 +45,7 @@ type Application struct {
 	launchDeadline                    time.Time
 	launchDone                        atomic.Bool
 	response                          chan bool
+	serviceEvent, updateEvent         json.RawMessage
 	snapshot                          struct {
 		sync.Mutex
 		received time.Time
@@ -117,17 +118,24 @@ func runClient(class string, open func() (Config, error)) error {
 			return model.WrapProblem("trayUnavailable", e)
 		}
 	}
-	if cfg.Installed && cfg.Check == nil {
-		// Prewarm the same snapshot used by the page while WebView2 starts.
-		// A stalled pipe must never block the Windows message pump.
-		go func() { _, _ = a.getState(false) }()
-	}
 	if cfg.Check == nil && cfg.UpdateDir != "" {
 		a.updates = newUpdateManager(a)
 		defer a.updates.close()
 	}
-	if e = a.main.embed(); e != nil {
-		return e
+	if cfg.Installed && cfg.Check == nil {
+		// Read Minimized before allocating a browser. A stalled pipe must
+		// not leave a normal launch invisible.
+		go func() { _, _ = a.getState(false) }()
+		timer := time.AfterFunc(350*time.Millisecond, func() {
+			a.post(func() {
+				if !a.launchDone.Load() && !a.main.visible {
+					a.main.show()
+				}
+			})
+		})
+		defer timer.Stop()
+	} else {
+		a.main.showOnLaunch()
 	}
 	if cfg.Check == nil {
 		if a.updates != nil {
@@ -136,15 +144,6 @@ func runClient(class string, open func() (Config, error)) error {
 		}
 		go a.watchTray()
 	}
-	// A broken renderer must not strand an invisible application.
-	timer := time.AfterFunc(18*time.Second, func() {
-		a.post(func() {
-			if !a.main.ready {
-				a.fail(model.Problem("webViewPage"))
-			}
-		})
-	})
-	defer timer.Stop()
 	if e = runMessages(); e != nil {
 		return e
 	}
@@ -170,7 +169,7 @@ func (a *Application) onLaunch(st model.State) {
 	}
 	inTime := a.launchDeadline.IsZero() || time.Now().Before(a.launchDeadline)
 	a.cfg.Minimized = inTime && st.Settings.Minimized
-	if a.main.ready && (!a.main.visible || a.cfg.Minimized) {
+	if !a.main.visible || a.cfg.Minimized {
 		a.main.showOnLaunch()
 	}
 	if !inTime || !st.Settings.ConnectOnLaunch {
@@ -268,15 +267,11 @@ func (a *Application) openSettings(data json.RawMessage) error {
 			return e
 		}
 		a.preferences = w
-		if e = w.embed(); e != nil {
-			delete(a.windows, w.hwnd)
-			w.dispose()
-			a.preferences = nil
-			return e
-		}
 	}
 	if a.preferences.ready {
 		a.showSettings()
+	} else {
+		a.preferences.show()
 	}
 	a.preferences.event("open", data)
 	return nil

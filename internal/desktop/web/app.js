@@ -162,8 +162,7 @@
   async function closeWindow() {
     if (currentWindow === "settings") {
       if (!await mayLeaveEditor()) return;
-      // The native window is hidden and reused. A discarded draft must not
-      // prompt again the next time the panel opens Preferences.
+      // Discard before hiding, even if an immediate reopen cancels unload.
       const editing=!!editor;
       clearEditor();
       if (editing) drawSettings(true);
@@ -2199,7 +2198,28 @@
     })();
     try {await refreshing;} finally {refreshing=null;}
   }
+  // The main panel can hide Preferences without asking to discard a draft.
+  // Keep that page only while it owns edits or a decision. A native hide ID
+  // prevents a delayed reply from closing a newly opened window.
+  let releaseTimer;
+  async function releaseHidden(hideID) {
+    clearTimeout(releaseTimer);
+    if (document.documentElement.inert || activeDialog || $(".pending-rule")) return;
+    if (currentWindow==="settings") {
+      const active=document.activeElement;
+      if (active?.type==="number" && active.closest(".proxy-checks")) active.blur();
+      await Promise.all([persistSettings(),maintenance.pendingOptions]);
+      if (editor && JSON.stringify(editor)!==baseline && !savingEditor) return;
+    }
+    if (document.documentElement.inert || activeDialog) return;
+    if (window.wtBusy || savingEditor || switchingEditor || pendingFiles.size || settingsSaving || settingEdits.size) {
+      releaseTimer=setTimeout(()=>releaseHidden(hideID).catch(report),150);
+      return;
+    }
+    await call("_release",{hideID});
+  }
   async function handleEvent(type,data) {
+    if (type==="release") return releaseHidden(data);
     if (type==="cancelExit") {document.documentElement.inert=false; return;}
     if (document.documentElement.inert) return;
     if (type === "open" && currentWindow === "settings") {
@@ -2267,7 +2287,10 @@
     if (state?.settings?.theme === "system") applyAppearance();
   });
   document.addEventListener("visibilitychange",() => {
-    if (!document.hidden) refresh(true).catch(() => {});
+    if (!document.hidden) {
+      clearTimeout(releaseTimer);
+      refresh(true).catch(() => {});
+    }
   });
   async function boot() {
     try {await refresh();}

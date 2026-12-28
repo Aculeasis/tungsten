@@ -56,11 +56,7 @@ func (c *checker) CapturePreviewCompleted(code uintptr) uintptr {
 		}
 		c.stage++
 		if c.stage == len(stages) {
-			// Exercise the real Quit command with both controllers hidden.
-			// A call to show() also changes visible in this test host.
-			w.app.main.hide()
-			w.hide()
-			w.app.trayAction("quit", "")
+			c.checkUnload(w)
 			return
 		}
 		if c.stage == 1 {
@@ -86,11 +82,41 @@ func (c *checker) CapturePreviewCompleted(code uintptr) uintptr {
 			dpi, _, _ := getDPI.Call(w.hwnd)
 			setPos.Call(w.hwnd, 0, 0, 0, uintptr(px(800, dpi)), uintptr(px(1091, dpi)), 0x16)
 		} else {
-			w.browser.Eval(fmt.Sprintf("document.querySelectorAll('.subtabs button')[%d]?.click()", c.stage-2))
+			w.eval(fmt.Sprintf("document.querySelectorAll('.subtabs button')[%d]?.click()", c.stage-2))
 		}
 		c.inspect(w)
 	})
 	return 0
+}
+
+// Wait for the browser process belonging to the isolated test cache, not
+// just the controller pointers. Continue dispatching COM messages on the STA.
+func (c *checker) checkUnload(w *window) {
+	const getBrowserProcessID = 37
+	var pid uint32
+	if err := w.view.call(getBrowserProcessID, uintptr(unsafe.Pointer(&pid))); err != nil {
+		w.app.fail(err)
+		return
+	}
+	process, err := windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
+	if err != nil {
+		w.app.fail(err)
+		return
+	}
+	a := w.app
+	a.main.event("close", nil)
+	go func() {
+		defer windows.CloseHandle(process)
+		status, err := windows.WaitForSingleObject(process, 10000)
+		a.post(func() {
+			if err != nil || status != windows.WAIT_OBJECT_0 || a.main.browser != nil || a.preferences != nil {
+				a.fail(fmt.Errorf("browser did not unload: status=%d err=%v panel=%t preferences=%t", status, err, a.main.browser != nil, a.preferences != nil))
+				return
+			}
+			fmt.Println("tray: browser process exited")
+			a.trayAction("settings", "")
+		})
+	}()
 }
 func aligned(w *window) bool {
 	panel, prefs := w.app.main.bounds(), w.bounds()
@@ -199,9 +225,27 @@ func (c *checker) inspect(w *window) {
    }
    window.wt("_check",{ok,width:innerWidth,height:innerHeight,dpr:devicePixelRatio,overflow:(panel||b)?.scrollWidth-(panel||b)?.clientWidth});
   })().catch(()=>window.wt("_check",{ok:false}))`, selector, c.stage)
-	w.browser.Eval(js)
+	w.eval(js)
 }
 func (c *checker) step(w *window, raw json.RawMessage) {
+	if c.stage == len(stages) {
+		if raw == nil {
+			w.eval(`window.wt("state").then(()=>window.wt("_check",{ok:true}))`)
+		} else if w == w.app.preferences {
+			if w.app.main.token != "" {
+				w.app.fail(errors.New("opening preferences started the hidden panel"))
+				return
+			}
+			w.app.trayAction("show", "")
+		} else {
+			fmt.Println("reopened panel and preferences")
+			// Exit while both pages still have outstanding hide requests.
+			w.app.main.hide()
+			w.hide()
+			w.app.trayAction("quit", "")
+		}
+		return
+	}
 	if raw == nil {
 		fmt.Println("loaded", w.kind)
 		if c.timer == nil {

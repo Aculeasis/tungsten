@@ -1220,6 +1220,32 @@ test("a new card dialog supersedes pending editor reads even when cancelled",asy
   }
 });
 
+test("hidden pages unload after settings writes, preserving drafts and open decisions",async () => {
+  const main=harness("main"); await main.settle();
+  main.window.wtEvent("release",1); await main.settle();
+  assert.deepEqual(main.calls.at(-1),["_release",{hideID:1}]);
+
+  const h=harness("settings","awg",{language:"en"}); await h.settle();
+  h.byText("General").click(); await h.settle();
+  const input=h.doc.querySelectorAll(".check").find(el=>el.textContent==="Tray notifications").querySelector("input");
+  input.checked=false; input.dispatch("change");
+  h.window.wtEvent("release",2); await h.settle();
+  assert.equal(h.state.settings.notifications,false);
+  assert.deepEqual(h.calls.at(-1),["_release",{hideID:2}]);
+  h.byText("Profiles").click(); await h.settle();
+  h.byText("Edit text").click(); await h.settle();
+  const editor=h.doc.querySelector(".editor");
+  editor.value+="# changed"; editor.dispatch("input");
+  h.window.wtEvent("release",3); await h.settle();
+  assert.ok(editor.isConnected && editor.value.endsWith("# changed"));
+  h.window.wtEvent("close"); await h.settle();
+  h.window.wtEvent("release",4); await h.settle();
+  assert.equal(h.calls.filter(([m])=>m==="_release").length,1);
+  h.byText("Discard").click(); await h.settle();
+  h.window.wtEvent("release",5); await h.settle();
+  assert.deepEqual(h.calls.at(-1),["_release",{hideID:5}]);
+});
+
 test("tray exit checks text typed while an earlier settings write was finishing",async () => {
   const h=harness("settings","awg",{language:"en"}); await h.settle();
   const original=h.window.wt;

@@ -289,9 +289,15 @@ func (w *window) hitTest(lparam uintptr) uintptr {
 }
 func (w *window) show() {
 	w.visible = true
+	if !w.ready {
+		if w.token == "" {
+			w.embed()
+		}
+		return
+	}
 	if w.app.cfg.Check != nil {
 		if w.browser != nil {
-			_ = w.browser.Show()
+			_ = w.browser.PutIsVisible(true)
 		}
 		return
 	}
@@ -302,8 +308,8 @@ func (w *window) show() {
 	}
 	showWindow.Call(w.hwnd, mode)
 	if w.browser != nil {
-		_ = w.browser.Show()
-		w.browser.Focus()
+		_ = w.browser.PutIsVisible(true)
+		_ = w.browser.MoveFocus(0)
 	}
 	setForeground.Call(w.hwnd)
 }
@@ -313,11 +319,37 @@ func (w *window) hide() {
 	if w == w.app.preferences && w.app.response != nil {
 		return
 	}
+	if !w.visible {
+		return
+	}
 	w.visible = false
 	if w.browser != nil {
-		_ = w.browser.Hide()
+		_ = w.browser.PutIsVisible(false)
 	}
 	showWindow.Call(w.hwnd, swHide)
+	if w.token != "" {
+		w.hideID++
+		w.event("release", []byte(strconv.FormatUint(w.hideID, 10)))
+	}
+}
+
+// A close acknowledgement may arrive after a quick reopen, another hide,
+// or the start of exit confirmation. Only retire the matching hidden page.
+func (w *window) release(token string, id uint64) {
+	a := w.app
+	if w.visible || !w.ready || w.token != token || id != w.hideID {
+		return
+	}
+	if w == a.preferences {
+		if a.response != nil || a.exitApproved {
+			return
+		}
+		a.preferences = nil
+		delete(a.windows, w.hwnd)
+		w.dispose()
+	} else {
+		w.unload()
+	}
 }
 
 func dragCode(kind, action string) uintptr {
@@ -414,7 +446,7 @@ func windowProc(hwnd, msg, wp, lp uintptr) uintptr {
 				if w.ready {
 					w.event("close", nil)
 				} else if w == a.main {
-					a.quit()
+					a.trayAction("quit", "")
 				} else {
 					w.hide()
 				}
@@ -438,16 +470,16 @@ func windowProc(hwnd, msg, wp, lp uintptr) uintptr {
 			case wmSize:
 				if w.browser != nil {
 					if wp == 1 {
-						_ = w.browser.Hide()
+						_ = w.browser.PutIsVisible(false)
 						w.minimized = true
 					} else {
 						if w.kind == "settings" && w.ready && w.zoomed != (wp == 2) {
 							w.zoomed = wp == 2
-							w.browser.Eval("document.getElementById('wt-edges').hidden=" + strconv.FormatBool(w.zoomed))
+							w.eval("document.getElementById('wt-edges').hidden=" + strconv.FormatBool(w.zoomed))
 						}
-						w.browser.Resize()
+						w.resize()
 						if w.visible && w.minimized {
-							_ = w.browser.Show()
+							_ = w.browser.PutIsVisible(true)
 						}
 						w.minimized = false
 					}
@@ -455,7 +487,7 @@ func windowProc(hwnd, msg, wp, lp uintptr) uintptr {
 				return 0
 			case wmSetFocus:
 				if w.browser != nil && w.visible {
-					w.browser.Focus()
+					_ = w.browser.MoveFocus(0)
 				}
 				return 0
 			default:

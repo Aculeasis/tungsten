@@ -27,19 +27,25 @@ type params struct {
 	Text       string `json:"text"`
 	Disconnect bool   `json:"disconnect"`
 	Yes        bool   `json:"yes"`
+	HideID     uint64 `json:"hideID"`
 }
 
 var errCommand = model.Problem("windowCommand")
 var okValue = json.RawMessage("true")
 
-func (w *window) receive(msg string) {
+func (w *window) receive(msg, token string) {
 	var v envelope
-	if json.Unmarshal([]byte(msg), &v) != nil || v.Token != w.token || v.ID == 0 {
+	if json.Unmarshal([]byte(msg), &v) != nil || v.Token != token || v.ID == 0 {
 		return
 	}
 	var p params
 	if json.Unmarshal(v.Params, &p) != nil {
-		w.answer(v.ID, nil, errCommand)
+		w.answer(token, v.ID, nil, errCommand)
+		return
+	}
+	if v.Method == "_release" {
+		w.app.post(func() { w.release(token, p.HideID) })
+		w.answer(token, v.ID, okValue, nil)
 		return
 	}
 	// Never forward the method, import policy, or admin fields from params.
@@ -48,7 +54,7 @@ func (w *window) receive(msg string) {
 	p.Conflict = ""
 	p.Restore = false
 	value, err := w.perform(p, v.Params)
-	w.answer(v.ID, value, err)
+	w.answer(token, v.ID, value, err)
 }
 func keys(generate bool, private string) (json.RawMessage, error) {
 	var key *conf.Key

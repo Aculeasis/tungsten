@@ -25,7 +25,12 @@ type maintenanceView struct {
 
 func (a *Application) serviceNotice() {
 	b, _ := json.Marshal(maintenance.Inspect())
-	a.post(func() { a.main.event("service", b) })
+	a.post(func() {
+		a.serviceEvent = b
+		if a.main.ready {
+			a.main.event("service", b)
+		}
+	})
 }
 
 func (w *window) maintenance(p params) (json.RawMessage, error) {

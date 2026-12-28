@@ -7,12 +7,16 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"time"
 	"unsafe"
 
 	"github.com/wailsapp/go-webview2/pkg/edge"
+	"github.com/wailsapp/go-webview2/webviewloader"
+	"golang.org/x/sys/windows"
 	"tungsten/internal/instance"
 	"tungsten/internal/locales"
 	"tungsten/internal/model"
@@ -57,9 +61,11 @@ type window struct {
 	app                                        *Application
 	hwnd                                       uintptr
 	kind, token                                string
-	browser                                    *edge.Chromium
+	browser                                    *edge.ICoreWebView2Controller
 	view                                       *webCOM
-	nav, popup                                 *webEvent
+	events                                     []*webEvent
+	timeout                                    *time.Timer
+	hideID                                     uint64
 	initial, ready, visible, minimized, zoomed bool
 	pending                                    []string
 }
@@ -76,77 +82,164 @@ func (w *window) navigationStarting(args *webCOM) {
 func (w *window) newWindowRequested(args *webCOM) {
 	_ = args.call(handleNewWindow, 1)
 }
-func (w *window) embed() error {
+
+// Use the async loader directly. Chromium.Embed pumps a nested message
+// loop and retains COM references for the lifetime of the process.
+func (w *window) embed() {
 	var bytes [16]byte
 	rand.Read(bytes[:])
 	w.token = hex.EncodeToString(bytes[:])
-	b := edge.NewChromium()
-	b.DataPath = w.app.cfg.CacheDir
-	b.AdditionalBrowserArgs = []string{"--disable-background-networking", "--disable-sync", "--no-first-run"}
-	b.SetErrorCallback(func(e error) { w.app.fail(model.WrapProblem("webView", e)) })
-	b.SetGlobalPermission(edge.CoreWebView2PermissionStateDeny)
-	b.MessageCallback = func(msg string, _ *edge.ICoreWebView2, args *edge.ICoreWebView2WebMessageReceivedEventArgs) {
-		origin, e := args.GetSource()
-		if e != nil || origin != "about:blank" || len(msg) > maxWindowMessage {
-			return
-		}
-		// Leave the WebView2 callback before making COM calls or showing a
-		// dialog. JSON decoding and file or service work happen off-thread.
-		go w.receive(msg)
-	}
-	b.ProcessFailedCallback = func(_ *edge.ICoreWebView2, _ *edge.ICoreWebView2ProcessFailedEventArgs) {
+	token := w.token
+	w.timeout = time.AfterFunc(18*time.Second, func() {
 		w.app.post(func() {
-			w.app.fail(model.Problem("webViewStopped"))
+			if w.token == token && !w.ready {
+				w.app.fail(model.Problem("webViewPage"))
+			}
 		})
+	})
+	err := webviewloader.CreateCoreWebView2EnvironmentWithOptions(w,
+		webviewloader.WithUserDataFolder(w.app.cfg.CacheDir),
+		webviewloader.WithAdditionalBrowserArguments("--disable-background-networking --disable-sync --no-first-run"))
+	if err != nil {
+		w.app.fail(model.WrapProblem("webView", err))
 	}
-	if !b.Embed(w.hwnd) {
-		return model.Problem("webViewCreate")
+}
+
+func (w *window) EnvironmentCompleted(code webviewloader.HRESULT, env *webviewloader.ICoreWebView2Environment) webviewloader.HRESULT {
+	if int32(code) < 0 || env == nil {
+		w.app.fail(model.Problem("webViewCreate"))
+		return 0
 	}
-	w.browser = b
-	if controller := b.GetController().GetICoreWebView2Controller3(); controller != nil {
-		_ = controller.PutShouldDetectMonitorScaleChanges(true)
-		controller.Vtbl.Release.Call(uintptr(unsafe.Pointer(controller)))
+	h := &webEvent{table: &controllerTable, created: w.controllerCreated}
+	w.events = append(w.events, h)
+	if err := (*webCOM)(unsafe.Pointer(env)).call(createController, w.hwnd, uintptr(unsafe.Pointer(h))); err != nil {
+		w.app.fail(model.WrapProblem("webView", err))
 	}
-	s, e := b.GetSettings()
-	if e != nil {
-		return e
+	return 0
+}
+
+func (w *window) controllerCreated(code uintptr, raw *webCOM) {
+	if int32(code) < 0 || raw == nil {
+		w.app.fail(model.Problem("webViewCreate"))
+		return
 	}
+	w.browser = (*edge.ICoreWebView2Controller)(unsafe.Pointer(raw))
+	w.browser.AddRef()
+	if err := w.configure(); err != nil {
+		w.app.fail(model.WrapProblem("webView", err))
+	}
+}
+
+func (w *window) configure() error {
+	if c := w.browser.GetICoreWebView2Controller3(); c != nil {
+		_ = c.PutBoundsMode(edge.COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS)
+		_ = c.PutShouldDetectMonitorScaleChanges(true)
+		(*webCOM)(unsafe.Pointer(c)).Release()
+	}
+	if c := w.browser.GetICoreWebView2Controller2(); c != nil {
+		_ = c.PutDefaultBackgroundColor(edge.COREWEBVIEW2_COLOR{R: 34, G: 35, B: 35, A: 255})
+		(*webCOM)(unsafe.Pointer(c)).Release()
+	}
+	view, err := w.browser.GetCoreWebView2()
+	if err != nil {
+		return err
+	}
+	w.view = (*webCOM)(unsafe.Pointer(view))
+	s, err := view.GetSettings()
+	if err != nil {
+		return err
+	}
+	defer s.Release()
 	for _, disable := range []func(bool) error{s.PutAreDevToolsEnabled, s.PutIsStatusBarEnabled, s.PutAreDefaultContextMenusEnabled, s.PutAreHostObjectsAllowed, s.PutIsZoomControlEnabled, s.PutAreDefaultScriptDialogsEnabled, s.PutAreBrowserAcceleratorKeysEnabled, s.PutIsPinchZoomEnabled, s.PutIsSwipeNavigationEnabled} {
 		if e := disable(false); e != nil {
 			return e
 		}
 	}
-	_ = b.PutIsGeneralAutofillEnabled(false)
-	_ = b.PutIsPasswordAutosaveEnabled(false)
-	b.SetBackgroundColour(34, 35, 35, 255)
-	view, e := b.GetController().GetCoreWebView2()
-	if e != nil {
-		return e
+	if passwords := s.GetICoreWebView2Settings4(); passwords != nil {
+		_ = passwords.PutIsGeneralAutofillEnabled(false)
+		_ = passwords.PutIsPasswordAutosaveEnabled(false)
+		(*webCOM)(unsafe.Pointer(passwords)).Release()
 	}
-	w.view = (*webCOM)(unsafe.Pointer(view))
-	if w.nav, e = w.view.on(addNavigationStarting, w.navigationStarting); e != nil {
-		return e
-	}
-	if w.popup, e = w.view.on(addNewWindowRequested, w.newWindowRequested); e != nil {
-		return e
+	token := w.token
+	for _, event := range []struct {
+		slot    int
+		handler func(*webCOM)
+	}{
+		{addNavigationStarting, w.navigationStarting},
+		{addNewWindowRequested, w.newWindowRequested},
+		{addPermissionRequested, func(args *webCOM) { _ = args.call(putPermissionState, uintptr(edge.CoreWebView2PermissionStateDeny)) }},
+		{addProcessFailed, func(*webCOM) {
+			w.app.post(func() {
+				if w.token == token {
+					w.app.fail(model.Problem("webViewStopped"))
+				}
+			})
+		}},
+		{addWebMessageReceived, w.messageReceived},
+	} {
+		h, e := w.view.on(event.slot, event.handler)
+		if e != nil {
+			return e
+		}
+		w.events = append(w.events, h)
 	}
 	w.initial = true
-	b.Resize()
-	b.NavigateToString(document(w.kind, w.token))
-	return nil
+	w.resize()
+	return view.NavigateToString(document(w.kind, token))
+}
+
+func (w *window) messageReceived(raw *webCOM) {
+	args := (*edge.ICoreWebView2WebMessageReceivedEventArgs)(unsafe.Pointer(raw))
+	origin, err := args.GetSource()
+	if err != nil || origin != "about:blank" {
+		return
+	}
+	msg, err := args.TryGetWebMessageAsString()
+	if err == nil && len(msg) <= maxWindowMessage {
+		go w.receive(msg, w.token)
+	}
+}
+
+func (w *window) resize() {
+	var r rect
+	if ok, _, _ := user.NewProc("GetClientRect").Call(w.hwnd, uintptr(unsafe.Pointer(&r))); ok != 0 {
+		_ = (*webCOM)(unsafe.Pointer(w.browser)).call(putBounds, uintptr(unsafe.Pointer(&r)))
+	}
+}
+
+func (w *window) eval(js string) {
+	if w.view == nil {
+		return
+	}
+	err := (*edge.ICoreWebView2)(unsafe.Pointer(w.view)).ExecuteScript(js, nil)
+	if err != nil && !errors.Is(err, windows.ERROR_IO_PENDING) {
+		w.app.fail(model.WrapProblem("webView", err))
+	}
+}
+
+func (w *window) unload() {
+	if w.timeout != nil {
+		w.timeout.Stop()
+		w.timeout = nil
+	}
+	w.ready = false
+	w.token = ""
+	w.pending = nil
+	if c := w.browser; c != nil {
+		w.browser = nil
+		_ = (*webCOM)(unsafe.Pointer(c)).call(closeController)
+		if w.view != nil {
+			w.view.Release()
+			w.view = nil
+		}
+		c.Release()
+		runtime.KeepAlive(w.events)
+		w.events = nil
+	}
 }
 
 func (w *window) dispose() {
-	if b := w.browser; b != nil {
-		b.ShuttingDown()
-		if w.view != nil {
-			w.view.Release()
-		}
-		c := (*webCOM)(unsafe.Pointer(b.GetController()))
-		_ = c.call(closeController)
-		b.GetController().Release()
-		w.browser = nil
-	}
+	w.unload()
 	user.NewProc("DestroyWindow").Call(w.hwnd)
 }
 
@@ -162,7 +255,7 @@ func (w *window) evalWhenReady(command string) {
 		w.pending = append(w.pending, command)
 		return
 	}
-	w.browser.Eval(command)
+	w.eval(command)
 }
 func (w *window) showOnLaunch() {
 	if w.app.cfg.Minimized && w.app.tray != nil {
@@ -176,39 +269,37 @@ func (w *window) loaded() {
 		return
 	}
 	w.ready = true
+	w.timeout.Stop()
 	if w == w.app.main {
-		if w.app.cfg.Installed && !w.app.launchDone.Load() && w.app.cfg.Check == nil {
-			// Don't leave the window invisible if the service never responds.
-			time.AfterFunc(350*time.Millisecond, func() {
-				w.app.post(func() {
-					if !w.app.launchDone.Load() && !w.visible {
-						w.show()
-					}
-				})
-			})
-		} else {
-			w.showOnLaunch()
+		if w.app.serviceEvent != nil {
+			w.event("service", w.app.serviceEvent)
 		}
-	} else {
+		if w.app.updateEvent != nil {
+			w.event("update", w.app.updateEvent)
+		}
+		if w.visible {
+			w.show()
+		}
+	} else if w.visible {
 		w.app.showSettings()
 	}
 	for _, s := range w.pending {
-		w.browser.Eval(s)
+		w.eval(s)
 	}
 	w.pending = nil
 	if fn := w.app.cfg.Check; fn != nil {
 		fn(w, nil)
 	}
 }
-func (w *window) answer(id uint64, value json.RawMessage, e error) {
+func (w *window) answer(token string, id uint64, value json.RawMessage, e error) {
 	if len(value) == 0 || e != nil {
 		value = json.RawMessage("null")
 	}
 	w.app.post(func() {
-		if w.browser != nil {
+		if w.token == token && w.browser != nil {
 			encoded, _ := json.Marshal(locales.ErrorText(e, w.app.last.Settings.Language))
 			js := fmt.Sprintf("window._wt%s?.(%d,%s,%s)", w.token, id, value, encoded)
-			w.browser.Eval(js)
+			w.eval(js)
 		}
 	})
 }

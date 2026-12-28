@@ -8,6 +8,7 @@
   return text.length>limit || (text.length>limit/3 && new TextEncoder().encode(text).length>limit);
  }
  Object.defineProperty(window,"wtWindow",{value:kind});
+ Object.defineProperty(window,"wtBusy",{get:()=>pending.size!==0});
  Object.defineProperty(window,"wt",{value:(method,params={})=>new Promise((resolve,reject)=>{
   const messages=strings[document.documentElement.lang] || strings[systemLanguage];
   // A native exit waits for _confirm even when every normal slot is busy.

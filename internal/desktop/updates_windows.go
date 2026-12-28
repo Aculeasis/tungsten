@@ -176,7 +176,10 @@ func (u *updateManager) publish() {
 	}
 	b, _ := json.Marshal(map[string]string{"available": u.view().Available})
 	u.app.post(func() {
-		u.app.main.event("update", b)
+		u.app.updateEvent = b
+		if u.app.main.ready {
+			u.app.main.event("update", b)
+		}
 		if w := u.app.preferences; w != nil {
 			w.event("update", b)
 		}

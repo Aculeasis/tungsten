@@ -14,13 +14,19 @@ import (
 type webCOM struct{ table *[64]uintptr }
 
 const (
-	addNavigationStarting = 7 // ICoreWebView2
-	addNewWindowRequested = 44
-	capturePreview        = 30
-	closeController       = 24 // ICoreWebView2Controller
-	getURI                = 3  // ICoreWebView2NavigationStartingEventArgs
-	cancelNavigation      = 8
-	handleNewWindow       = 6 // ICoreWebView2NewWindowRequestedEventArgs
+	createController       = 3 // ICoreWebView2Environment
+	addNavigationStarting  = 7 // ICoreWebView2
+	addPermissionRequested = 23
+	addProcessFailed       = 25
+	addWebMessageReceived  = 34
+	addNewWindowRequested  = 44
+	capturePreview         = 30
+	putBounds              = 6  // ICoreWebView2Controller
+	closeController        = 24 // ICoreWebView2Controller
+	putPermissionState     = 7  // ICoreWebView2PermissionRequestedEventArgs
+	getURI                 = 3  // ICoreWebView2NavigationStartingEventArgs
+	cancelNavigation       = 8
+	handleNewWindow        = 6 // ICoreWebView2NewWindowRequestedEventArgs
 )
 
 //go:uintptrescapes
@@ -46,6 +52,7 @@ type webEvent struct {
 	table    *[4]uintptr
 	start    func(*webCOM)
 	complete func(uintptr) uintptr
+	created  func(uintptr, *webCOM)
 	token    int64
 }
 
@@ -71,6 +78,10 @@ var eventTable = [4]uintptr{
 var resultTable = [4]uintptr{
 	eventTable[0], eventTable[1], eventTable[2],
 	syscall.NewCallback(func(self *webEvent, code uintptr) uintptr { return self.complete(code) }),
+}
+var controllerTable = [4]uintptr{
+	eventTable[0], eventTable[1], eventTable[2],
+	syscall.NewCallback(func(self *webEvent, code uintptr, c *webCOM) uintptr { self.created(code, c); return 0 }),
 }
 
 func (c *webCOM) on(slot int, fn func(*webCOM)) (*webEvent, error) {

@@ -264,6 +264,33 @@ func TestKeepExitDialogsVisible(t *testing.T) {
 	}
 }
 
+func TestTrayLaunchDoesNotAllocateWebView(t *testing.T) {
+	a := &Application{cfg: Config{Installed: true}, tray: &tray.Tray{}}
+	a.main = &window{app: a, kind: "main"}
+	a.onLaunch(model.State{Online: true, Settings: model.Settings{Minimized: true}})
+	if !a.launchDone.Load() || a.main.visible || a.main.token != "" || a.main.timeout != nil || a.preferences != nil {
+		t.Fatal("tray launch started the renderer")
+	}
+}
+
+func TestOnlyMatchingHideReleasesPage(t *testing.T) {
+	a := &Application{}
+	w := &window{app: a, kind: "main", ready: true, token: "current", hideID: 2}
+	a.main = w
+	w.release("old", 2)
+	w.release("current", 1)
+	w.visible = true
+	w.release("current", 2)
+	if !w.ready || w.token != "current" {
+		t.Fatal("a stale acknowledgement closed a reopened page")
+	}
+	w.visible = false
+	w.release("current", 2)
+	if w.ready || w.token != "" || a.main != w {
+		t.Fatal("did not release the page while keeping the native tray host")
+	}
+}
+
 func TestFailedDisconnectReleasesPreferences(t *testing.T) {
 	stopped := errors.New("stop failed")
 	a := &Application{main: &window{}, done: make(chan struct{})}
