@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gvisor.dev/gvisor/pkg/buffer"
@@ -25,21 +26,33 @@ import (
 // userStack terminates intercepted TCP/UDP in memory. Its addresses are
 // spoofed only inside gVisor. No Windows interface is created.
 type userStack struct {
-	stack    *stack.Stack
-	link     *channel.Endpoint
-	ctx      context.Context
-	cancel   context.CancelFunc
-	lookup   func(flowKey) (context.Context, Route, bool)
-	output   func([]byte)
-	finished func(flowKey, context.Context)
-	wg       sync.WaitGroup
-	gate     sync.Mutex
+	stack         *stack.Stack
+	link          *channel.Endpoint
+	ctx           context.Context
+	cancel        context.CancelFunc
+	lookup        func(flowKey) (context.Context, Route, bool)
+	output        func(*stack.PacketBuffer)
+	finishReplies func(discard bool)
+	finished      func(flowKey, context.Context)
+	wg            sync.WaitGroup
+	gate          sync.Mutex
 }
 
 func newUserStack(ctx context.Context, lookup func(flowKey) (context.Context, Route, bool), output func([]byte)) (*userStack, error) {
+	return openUserStack(ctx, lookup, func(p *stack.PacketBuffer) {
+		v := p.ToView()
+		output(v.AsSlice())
+		v.Release()
+	}, nil)
+}
+
+func openUserStack(ctx context.Context, lookup func(flowKey) (context.Context, Route, bool), output func(*stack.PacketBuffer), finishReplies func(bool)) (*userStack, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	u := &userStack{
+		finishReplies: finishReplies,
 		stack: stack.New(stack.Options{
+			// RACK must allow for packets sent and acknowledged in one Windows clock tick.
+			ClockResolution:    500 * time.Microsecond,
 			NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
 			TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
 		}),
@@ -94,19 +107,35 @@ func (u *userStack) inject(b []byte, version byte) {
 	p.DecRef()
 }
 
+const maxRepliesPerBatch = 32
+
 func (u *userStack) readOutput() {
 	defer u.wg.Done()
-	for {
+	if u.finishReplies != nil {
+		defer u.finishReplies(true)
+	}
+	for u.ctx.Err() == nil {
 		p := u.link.ReadContext(u.ctx)
 		if p == nil {
 			return
 		}
-		v := p.ToView()
-		// ToView owns a contiguous copy. The output callback consumes it
-		// synchronously, so a second copy is unnecessary.
-		u.output(v.AsSlice())
-		v.Release()
-		p.DecRef()
+		// Drain only replies already queued. Never wait for a second packet.
+		for n := 1; p != nil; n++ {
+			if u.ctx.Err() != nil {
+				p.DecRef()
+				return
+			}
+			// The callback borrows p only for this call.
+			u.output(p)
+			p.DecRef()
+			if u.finishReplies == nil || n == maxRepliesPerBatch {
+				break
+			}
+			p = u.link.Read()
+		}
+		if u.finishReplies != nil && u.ctx.Err() == nil {
+			u.finishReplies(false)
+		}
 	}
 }
 
@@ -222,6 +251,29 @@ func (u *userStack) handleTCP(req *tcp.ForwarderRequest) {
 	}
 }
 
+// udpFlowContext carries a capture-local socket mark alongside the lifetime
+// of the flow. Standalone stacks can continue to supply plain contexts.
+type udpFlowContext struct {
+	context.Context
+	mark     uint32
+	endpoint atomic.Pointer[gonet.UDPConn]
+}
+
+// Unregister the in-memory socket before the same tuple can be injected
+// again. The old proxy dial can still be unwinding on a different goroutine.
+func (flow *udpFlowContext) detach() {
+	if local := flow.endpoint.Swap(nil); local != nil {
+		local.Close()
+	}
+}
+
+func udpReplyMark(ctx context.Context) uint32 {
+	if flow, ok := ctx.(*udpFlowContext); ok {
+		return flow.mark
+	}
+	return 0
+}
+
 func (u *userStack) handleUDP(req *udp.ForwarderRequest) bool {
 	if !u.begin() {
 		return false
@@ -245,9 +297,24 @@ func (u *userStack) handleUDP(req *udp.ForwarderRequest) bool {
 		u.wg.Done()
 		return false
 	}
+	// gVisor copies this metadata to the reply and all its fragments. It
+	// stays in the in-memory stack and is never part of the wire packet.
+	ep.SocketOptions().SetMark(udpReplyMark(parent))
 	local := gonet.NewUDPConn(&wq, ep)
+	flow, _ := parent.(*udpFlowContext)
+	if flow != nil {
+		flow.endpoint.Store(local)
+		if flow.Err() != nil {
+			flow.detach()
+			u.wg.Done()
+			return true
+		}
+	}
 	go func() {
 		defer u.wg.Done()
+		if flow != nil {
+			defer flow.endpoint.CompareAndSwap(local, nil)
+		}
 		if len(route.resolvers) != 0 {
 			relayDNS(parent, local, route, key.network, dnsTimeout)
 			return

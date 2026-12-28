@@ -4,6 +4,7 @@ package packet
 
 import (
 	"encoding/binary"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -78,15 +79,18 @@ func TestPackagedFilters(t *testing.T) {
 	compile := find("WinDivertHelperCompileFilter")
 	eval := find("WinDivertHelperEvalFilter")
 	driver := divertDriver{checksums: find("WinDivertHelperCalcChecksums")}
-	for layer, expr := range map[uintptr]string{0: clientPackets, 3: socketEvents} {
+	compileFilter := func(layer uintptr, expr string) {
+		t.Helper()
 		src, _ := syscall.BytePtrFromString(expr)
 		var pos uint32
 		ok, _, _ := compile.Call(uintptr(unsafe.Pointer(src)), layer, 0, 0, 0, uintptr(unsafe.Pointer(&pos)))
 		runtime.KeepAlive(src)
 		if ok == 0 {
-			t.Fatalf("invalid expression on layer %d at position %d", layer, pos)
+			t.Fatalf("invalid expression on layer %d at position %d: %s", layer, pos, expr)
 		}
 	}
+	compileFilter(0, clientPackets)
+	compileFilter(3, socketEvents)
 	filter, _ := syscall.BytePtrFromString(clientPackets)
 	const outbound = 1 << 17
 	const loopback = 1 << 18
@@ -113,8 +117,14 @@ func TestPackagedFilters(t *testing.T) {
 			} else {
 				b[7] = 64
 			}
-			if !driver.fixChecksums(b, &divertAddress{Flags: flags | outbound}) {
+			addr := divertAddress{Flags: flags | outbound}
+			if !driver.fixChecksums(b, &addr) {
 				t.Fatal("checksum helper failed")
+			}
+			got := divertAddress{Flags: flags | outbound}
+			got.markChecksums(v, p)
+			if got.Flags != addr.Flags {
+				t.Fatalf("IPv%d protocol %d flags = %x, DLL returned %x", v, p, got.Flags, addr.Flags)
 			}
 			match(b, flags|outbound, true)
 			match(b, flags, false)
@@ -126,4 +136,25 @@ func TestPackagedFilters(t *testing.T) {
 	match(frag, outbound, true)
 	frag[9] = 1
 	match(frag, outbound, false)
+
+	// Match the exact ports and address emitted by syntheticPacket. A
+	// matching peer alone must never exempt a second application's UDP.
+	const impostor = 1 << 19
+	expr := transportFilter(netip.MustParseAddrPort("198.51.100.20:443"), 12345)
+	compileFilter(0, expr)
+	filter, _ = syscall.BytePtrFromString(expr)
+	p := syntheticPacket(4, 17, 0)
+	match(p, outbound, false)
+	match(p, outbound|impostor, true)
+	match(syntheticPacket(4, 6, 2), outbound, true)
+	match(syntheticPacket(6, 17, 0), outbound|ipv6, true)
+	for _, field := range []int{19, 21, 23} { // peer IP, source port, peer port
+		p[field] ^= 1
+		match(p, outbound, true)
+		p[field] ^= 1
+	}
+	binary.BigEndian.PutUint16(p[6:], 0x2000)
+	match(p, outbound, true)
+	binary.BigEndian.PutUint16(p[6:], 1)
+	match(p, outbound, true)
 }

@@ -1,6 +1,6 @@
 // Command observer prepares a disposable copy of the pinned AmneziaWG
-// module. It exposes accepted packet counters and in-memory MTU updates. Never
-// writes into GOMODCACHE and never ships a private protocol implementation.
+// module. It adds measurement hooks and adapts the Windows data path without
+// changing the wire protocol or writing into GOMODCACHE.
 package main
 
 import (
@@ -76,6 +76,9 @@ func prepare(root, source string) (err error) {
 	if e = os.CopyFS(copyDir, os.DirFS(source)); e != nil {
 		return e
 	}
+	if e = prepareBinds(copyDir); e != nil {
+		return e
+	}
 	if e = insert(copyDir, "device/peer.go", "bd681c83a32efe59b190c26699958a56412ada6f911474367a5a9642dfa73e0c",
 		"type Peer struct {\n", "type Peer struct {\n\ttungstenRX atomic.Pointer[func(uint32, uint64)]\n",
 		"\n// ObserveInbound receives only an epoch ID and an accepted sequence number.\nfunc (p *Peer) ObserveInbound(fn func(uint32, uint64)) { p.tungstenRX.Store(&fn) }\n"+
@@ -91,7 +94,21 @@ func prepare(root, source string) (err error) {
 	// the device state lock so shutdown cannot race the update.
 	if e = insert(copyDir, "tun/netstack/tun.go", "a5c29a6d68b63012d012a2c978fbfff9e144407fb0a75215593f77781802fe82",
 		"return tun.mtu, nil", "return int(tun.ep.MTU()), nil",
-		"\nfunc (tun *netTun) SetLinkMTU(n int) { tun.ep.SetMTU(uint32(n)) }\n"); e != nil {
+		`
+func (tun *netTun) SetLinkMTU(n int) { tun.ep.SetMTU(uint32(n)) }
+
+// Use the original packet queue directly. Called once before the device starts.
+func (tun *netTun) SetWriteNotify(n channel.Notification) *channel.Endpoint {
+	tun.ep.RemoveNotify(tun.notifyHandle)
+	tun.notifyHandle = tun.ep.AddNotify(n)
+	return tun.ep
+}
+`,
+		// Match the intercepted stack's Windows clock resolution. Release the
+		// read view and retain only references held by InjectInbound.
+		[2]string{"opts := stack.Options{", "opts := stack.Options{ClockResolution: 500*time.Microsecond,"},
+		[2]string{"n, err := view.Read(buf[0][offset:])", "n, err := view.Read(buf[0][offset:])\n\tview.Release()"},
+		[2]string{"\t\tdefault:\n\t\t\treturn 0, syscall.EAFNOSUPPORT\n\t\t}", "\t\tdefault:\n\t\t\tpkb.DecRef()\n\t\t\treturn 0, syscall.EAFNOSUPPORT\n\t\t}\n\t\tpkb.DecRef()"}); e != nil {
 		return e
 	}
 	if e = insert(copyDir, "device/tun.go", "07b7909374728724d021f090eb8fe2fb0f2e0ab05846a5a691b351cb7eedf5f5",
@@ -187,7 +204,7 @@ func pinTree(root, stage string) (string, error) {
 	return stable, nil
 }
 
-func insert(root, name, sum, anchor, change, suffix string) error {
+func insert(root, name, sum, anchor, change, suffix string, more ...[2]string) error {
 	p := filepath.Join(root, name)
 	data, err := os.ReadFile(p)
 	if err != nil {
@@ -199,6 +216,13 @@ func insert(root, name, sum, anchor, change, suffix string) error {
 	}
 	if anchor != "" {
 		data = bytes.Replace(data, []byte(anchor), []byte(change), 1)
+	}
+	for _, edit := range more {
+		from := []byte(edit[0])
+		if len(from) == 0 || bytes.Count(data, from) != 1 {
+			return fmt.Errorf("unexpected source in %s, review the AmneziaWG integration", name)
+		}
+		data = bytes.Replace(data, from, []byte(edit[1]), 1)
 	}
 	return os.WriteFile(p, append(data, suffix...), 0600)
 }

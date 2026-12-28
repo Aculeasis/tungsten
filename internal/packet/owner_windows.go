@@ -205,7 +205,9 @@ func (o *owners) identify(f Flow) Flow {
 	// the fallback for sockets that predate capture and unconnected UDP.
 	// Never sleep on the packet path when attribution is unavailable.
 	f.PID = o.hint(f)
-	if f.PID == 0 {
+	// UDP CONNECT can report System even for our own transport socket.
+	// Confirm with IP Helper. Keep ambiguous ownership unknown.
+	if f.PID == 0 || f.Network == "udp" && f.PID == 4 {
 		f.PID = o.table.ownerTable(f)
 	}
 	if f.PID != uint32(os.Getpid()) {

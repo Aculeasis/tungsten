@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"tungsten/internal/instance"
+	"tungsten/internal/udpport"
 )
 
 const (
@@ -29,6 +30,7 @@ type packetWire interface {
 }
 
 type flowState struct {
+	checking    bool // pending UDP owner confirmation, protected by Capture.mu
 	flow        Flow
 	route       Route
 	ctx         context.Context
@@ -80,8 +82,10 @@ type Capture struct {
 	cancel          context.CancelFunc
 	driver          *divertDriver
 	wire            packetWire
+	replies         *replyBatch // owned by readOutput
 	identify        func(Flow) Flow
 	udpOwner        func(Flow) uint32 // independent IP Helper scratch space for expiry
+	socketOwners    ownerBuffer       // used only by readSockets on an ambiguous UDP event
 	decide          Decide
 	stack           *userStack
 	mu              sync.RWMutex
@@ -90,6 +94,8 @@ type Capture struct {
 	flows           map[flowKey]*flowState
 	fragments       map[fragmentKey]fragmentState
 	outputFragments map[fragmentKey]fragmentState
+	udpMark         uint32      // protected by mu
+	ownerEvents     [256]uint64 // CONNECT during attribution, indexed by low port byte
 	generation      uint64
 	err             error
 	stopOnce        sync.Once
@@ -115,13 +121,17 @@ func capturePolicy(dllPath string, decide Decide) Decide {
 // Start opens the installed WinDivert library from a trusted absolute path.
 // Both components are verified before the DLL is loaded.
 func Start(ctx context.Context, dllPath string, decide Decide) (*Capture, error) {
+	return StartWithTransport(ctx, dllPath, decide, udpport.Plan{})
+}
+
+func StartWithTransport(ctx context.Context, dllPath string, decide Decide, plan udpport.Plan) (*Capture, error) {
 	if ctx == nil || decide == nil {
 		return nil, errors.New("packet capture requires context and routing policy")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	driver, err := loadDivert(dllPath)
+	driver, err := loadDivert(dllPath, plan)
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +141,8 @@ func Start(ctx context.Context, dllPath string, decide Decide) (*Capture, error)
 		udpOwner: new(ownerBuffer).ownerTable,
 		flows:    make(map[flowKey]*flowState), fragments: make(map[fragmentKey]fragmentState),
 		outputFragments: make(map[fragmentKey]fragmentState), done: make(chan struct{})}
-	c.stack, err = newUserStack(ctx, c.lookup, c.deliver)
+	c.replies = newReplyBatch(driver.injectBatch)
+	c.stack, err = openUserStack(ctx, c.lookup, c.deliverPacket, c.finishReplies)
 	if err != nil {
 		cancel()
 		driver.interrupt()
@@ -143,8 +154,16 @@ func Start(ctx context.Context, dllPath string, decide Decide) (*Capture, error)
 	go c.readNetwork()
 	go c.readSockets(owners)
 	go c.expire()
-	go func() { <-ctx.Done(); c.stop() }()
-	go func() { c.workers.Wait(); c.stack.close(); driver.release(); close(c.done) }()
+	go func() {
+		<-ctx.Done()
+		// Interrupt both handles before joining the readers. The DLL must
+		// stay loaded until shutdown and the final reply have completed.
+		c.stop()
+		c.workers.Wait()
+		c.stack.close()
+		driver.release()
+		close(c.done)
+	}()
 	return c, nil
 }
 
@@ -219,18 +238,29 @@ func sameRoute(a, b Route) bool {
 }
 
 func (c *Capture) removeLocked(key flowKey, s *flowState) {
-	s.cancel()
 	// A blocked initial SYN never reached a transport. Let its retry use
 	// the new policy when a profile finishes starting or recovers.
 	if key.network == "udp" || s.route.Block && s.hasSYN && !s.established.Load() {
-		s.closed = true
-		delete(c.flows, key)
+		c.forgetLocked(key, s)
 		return
 	}
+	s.cancel()
 	s.terminated = s.route.Profile != ""
 	s.route = Route{Block: true}
 	s.closed = true
 	s.last.Store(nowNanos())
+}
+
+// Called only for the current entry with mu held. The network reader must
+// not publish a replacement while gVisor can still deliver to the old UDP
+// endpoint. Only close our in-memory endpoint here, never a proxy socket.
+func (c *Capture) forgetLocked(key flowKey, s *flowState) {
+	s.closed = true
+	delete(c.flows, key)
+	s.cancel()
+	if flow, ok := s.ctx.(*udpFlowContext); ok {
+		flow.detach()
+	}
 }
 
 // Close stops capture and waits for all driver handles to be released.
@@ -242,7 +272,7 @@ func (c *Capture) lookup(key flowKey) (context.Context, Route, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	s := c.flows[key]
-	if s == nil || s.closed || s.ctx.Err() != nil {
+	if s == nil || s.closed || s.checking || s.ctx.Err() != nil {
 		return nil, Route{}, false
 	}
 	return s.ctx, s.route, true
@@ -297,19 +327,32 @@ func (c *Capture) readSockets(owners *owners) {
 // its idle timeout. A fresh CONNECT from another PID invalidates only
 // that tuple. Do not retain the old owner's route in the new session.
 func (c *Capture) retireOtherOwner(key flowKey, pid uint32) {
-	c.mu.RLock()
+	c.confirmOwner(key, pid, c.socketOwners.ownerTable)
+}
+
+func (c *Capture) confirmOwner(key flowKey, pid uint32, lookup func(Flow) uint32) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ownerEvents[byte(key.source.Port())]++
 	s := c.flows[key]
-	c.mu.RUnlock()
-	if s == nil || s.flow.PID == pid {
+	if s == nil {
 		return
 	}
-	c.mu.Lock()
-	if c.flows[key] == s {
-		s.closed = true
-		delete(c.flows, key)
+	// A UDP CONNECT can report System. Suspend just this tuple while
+	// IP Helper determines the owner, without holding the capture lock.
+	if pid == 4 && key.network == "udp" {
+		s.checking = true
+		c.mu.Unlock()
+		pid = lookup(s.flow)
+		c.mu.Lock()
+		if c.flows[key] != s {
+			return
+		}
+		s.checking = false
 	}
-	c.mu.Unlock()
-	s.cancel()
+	if pid == 0 || s.flow.PID != pid {
+		c.forgetLocked(key, s)
+	}
 }
 
 func (c *Capture) readNetwork() {
@@ -408,7 +451,7 @@ func (c *Capture) fragment(table map[fragmentKey]fragmentState, p packetInfo, no
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	f := table[id]
-	return f, f.flow != nil && c.flows[f.key] == f.flow && !f.flow.closed && now-f.at <= int64(fragmentLifetime)
+	return f, f.flow != nil && c.flows[f.key] == f.flow && !f.flow.closed && !f.flow.checking && now-f.at <= int64(fragmentLifetime)
 }
 
 func (c *Capture) rememberFragment(table map[fragmentKey]fragmentState, id fragmentKey, f fragmentState) {
@@ -437,10 +480,12 @@ func (c *Capture) classifyPacket(b []byte, addr *divertAddress) bool {
 		return false
 	}
 	var reopen bool
+	var events uint64
 	if p.first {
 		key = keyFor(p.flow)
 		c.mu.RLock()
 		s = c.flows[key]
+		events = c.ownerEvents[byte(key.source.Port())]
 		// A retransmitted SYN has the same initial sequence number. A new
 		// connection may reuse the tuple while the old entry is still cached.
 		reopen = s != nil && p.protocol == 6 && p.tcpFlags&0x12 == 0x02 &&
@@ -457,16 +502,10 @@ func (c *Capture) classifyPacket(b []byte, addr *divertAddress) bool {
 	}
 	if reopen {
 		c.mu.Lock()
-		removed := false
 		if c.flows[key] == s {
-			s.closed = true
-			delete(c.flows, key)
-			removed = true
+			c.forgetLocked(key, s)
 		}
 		c.mu.Unlock()
-		if removed {
-			s.cancel()
-		}
 		s = nil
 	}
 	if s == nil {
@@ -482,6 +521,20 @@ func (c *Capture) classifyPacket(b []byte, addr *divertAddress) bool {
 				r = Route{Block: true}
 			}
 			c.mu.Lock()
+			// A CONNECT can race both identification and policy evaluation
+			// before there is an entry for the socket reader to retire. A
+			// collision in this small table only causes a fresh lookup.
+			if current := c.ownerEvents[byte(key.source.Port())]; events != current {
+				c.mu.Unlock()
+				events = current
+				next := c.identify(p.flow)
+				// Do not forward the previous socket's packet with a new
+				// owner's permissions. The next packet starts a fresh lookup.
+				if next.PID != f.PID || next.App != f.App {
+					return false
+				}
+				continue
+			}
 			if gen != c.generation {
 				c.mu.Unlock()
 				continue
@@ -496,6 +549,16 @@ func (c *Capture) classifyPacket(b []byte, addr *divertAddress) bool {
 				return false
 			}
 			ctx, cancel := context.WithCancel(c.ctx)
+			if f.Network == "udp" && !r.Block && r.Profile != "" {
+				// Reserve zero for unmarked packets. Marks are checked within
+				// a tuple, so a collision on wrap would require an old reply
+				// to survive billions of new flows in the bounded output queue.
+				c.udpMark++
+				if c.udpMark == 0 {
+					c.udpMark++
+				}
+				ctx = &udpFlowContext{Context: ctx, mark: c.udpMark}
+			}
 			s = &flowState{flow: f, route: r, ctx: ctx, cancel: cancel, addr: *addr, created: now,
 				hasSYN: p.protocol == 6 && p.tcpFlags&0x12 == 0x02, initialSeq: p.tcpSequence}
 			if s.hasSYN {
@@ -515,7 +578,7 @@ func (c *Capture) classifyPacket(b []byte, addr *divertAddress) bool {
 	// The route may change during invalidation. Copy it under the read lock.
 	c.mu.RLock()
 	route := s.route
-	closed := s.closed
+	closed := s.closed || s.checking
 	c.mu.RUnlock()
 	touch(&s.last, now)
 	iface := binary.LittleEndian.Uint64(addr.Data[:8])
@@ -554,12 +617,59 @@ func (c *Capture) classifyPacket(b []byte, addr *divertAddress) bool {
 
 // deliver writes the reverse packet to the original Windows interface.
 func (c *Capture) deliver(b []byte) {
+	c.deliverReply(b, 0, nil)
+}
+
+func (c *Capture) deliverReply(b []byte, checksummed byte, mark *uint32) {
 	p, err := parsePacket(b)
+	key := flowKey{p.flow.Network, p.flow.Destination, p.flow.Source}
+	var group *flowState
+	// Acknowledgements for an upload can be just as frequent as data on
+	// a download. Keep SYN, FIN and RST as ordering barriers.
+	tcpBatch := p.protocol == 6 && (p.tcpFlags == 0x10 || p.payload > 0 && p.tcpFlags&0x07 == 0)
+	udpBatch := p.protocol == 17 && p.payload > 0
+	canGroup := c.replies != nil && err == nil && (tcpBatch || udpBatch) && p.first &&
+		!p.fragment && len(b) <= maxReplyBytes && wirePacketLength(b) == len(b)
+	var before *flowState
+	var flushed bool
+	if q := c.replies; q != nil {
+		// Send earlier data before a reset can close its flow. The send
+		// may block long enough for another process to reuse the tuple.
+		if len(q.addrs) != 0 && (!canGroup || len(q.data)+len(b) > maxReplyBytes) {
+			if p.first {
+				c.mu.RLock()
+				before = c.flows[key]
+				c.mu.RUnlock()
+				flushed = true
+			}
+			c.finishReplies(false)
+		}
+		if c.ctx.Err() != nil {
+			q.release()
+			return
+		}
+	}
 	now := nowNanos()
 	var addr divertAddress
+	var s *flowState
+	var valid bool
+	if err == nil && p.first {
+		c.mu.RLock()
+		s = c.flows[key]
+		valid = s != nil && !s.checking && ((!s.route.Block && s.route.Profile != "" && !s.closed) ||
+			(s.terminated && p.protocol == 6 && p.payload == 0 && p.tcpFlags&0x05 != 0))
+		c.mu.RUnlock()
+		// A UDP reply can already be stale when readOutput dequeues it.
+		// Reject it before it can retire a new owner's matching fragment ID.
+		if p.protocol == 17 && mark != nil && (s == nil || *mark != udpReplyMark(s.ctx)) {
+			return
+		}
+	}
 	if p.fragment {
 		frag, ok := c.fragment(c.outputFragments, p, now)
-		if !ok {
+		// IPv6 fragment IDs are shared across transports. A stale UDP
+		// tail must not attach to an unmarked TCP datagram either.
+		if !ok || !p.first && mark != nil && *mark != udpReplyMark(frag.flow.ctx) {
 			return
 		}
 		addr = frag.addr
@@ -568,14 +678,11 @@ func (c *Capture) deliver(b []byte) {
 		return
 	}
 	if p.first {
-		key := flowKey{p.flow.Network, p.flow.Destination, p.flow.Source}
-		c.mu.RLock()
-		s := c.flows[key]
-		valid := s != nil && ((!s.route.Block && s.route.Profile != "" && !s.closed) ||
-			(s.terminated && p.protocol == 6 && p.payload == 0 && p.tcpFlags&0x05 != 0))
-		c.mu.RUnlock()
-		if !valid {
+		if !valid || flushed && before != s {
 			return
+		}
+		if canGroup {
+			group = s
 		}
 		addr = s.address()
 		if p.protocol == 6 {
@@ -584,6 +691,10 @@ func (c *Capture) deliver(b []byte) {
 			// confirmed, only accept replies acknowledging the current SYN.
 			if p.tcpFlags&0x06 != 0 && s.hasSYN && !s.established.Load() &&
 				(p.tcpFlags&0x10 == 0 || !s.matchesSYN(p.tcpAck)) {
+				return
+			}
+			if p.tcpFlags&0x06 == 0 && s.hasSYN && !s.established.Load() && s.synAck.Load() == 0 {
+				// The new endpoint cannot have sent data before its SYN-ACK.
 				return
 			}
 			touch(&s.last, now)
@@ -600,8 +711,27 @@ func (c *Capture) deliver(b []byte) {
 			c.rememberFragment(c.outputFragments, p.fragmentKey(), fragmentState{key, s, addr, now})
 		}
 	}
-	addr = addr.inbound()
-	if !p.fragment && !c.wire.fixChecksums(b, &addr) {
+	if group != nil {
+		checksums := c.wire
+		if p.canReuseChecksum(b, checksummed) {
+			addr.markChecksums(p.version, p.protocol)
+			checksums = nil
+		}
+		q := c.replies
+		q.add(b, addr.inbound(), group, checksums)
+		if len(q.addrs) == maxRepliesPerBatch {
+			c.finishReplies(false)
+		}
+		return
+	}
+	c.injectReply(b, addr.inbound(), p.fragment)
+}
+
+func (c *Capture) injectReply(b []byte, addr divertAddress, fragment bool) {
+	if !fragment && !c.wire.fixChecksums(b, &addr) {
+		return
+	}
+	if c.ctx.Err() != nil {
 		return
 	}
 	if err := c.wire.inject(b, &addr); err != nil {
@@ -662,13 +792,9 @@ func (c *Capture) expireAt(now int64) {
 		c.mu.Lock()
 		drop := c.flows[key] == s && s.expired(now)
 		if drop {
-			s.closed = true
-			delete(c.flows, key)
+			c.forgetLocked(key, s)
 		}
 		c.mu.Unlock()
-		if drop {
-			s.cancel()
-		}
 	}
 	clear(c.scratch)
 	c.scratch = c.scratch[:0]

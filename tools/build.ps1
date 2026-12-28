@@ -32,6 +32,9 @@ $buildEnvironment = @{
     TUNGSTEN_REQUIRE_OBSERVER = '1'
     TUNGSTEN_TEST_DLL = $null
     TUNGSTEN_TEST_PACKAGE = $null
+    TUNGSTEN_TEST_UDP_RESERVATION = $null
+    TUNGSTEN_TEST_RIO_VM = $null
+    TUNGSTEN_TEST_PROXY_VM = $null
 }
 $driverVersion = '2.2.2-A'
 $driverDigest = '63cb41763bb4b20f600b6de04e991a9c2be73279e317d4d82f237b150c5f3f15'
@@ -174,7 +177,7 @@ function Write-Notices([string] $Directory) {
     $list.Add('For rebuild instructions, see docs/development.md in the matching Tungsten source archive.')
     $list.Add('juju/ratelimit uses LGPLv3 with a linking exception. See github.com_juju_ratelimit-LICENSE.txt.')
     $list.Add('WinDivert.txt also contains the full GNU GPLv3 and LGPLv3 texts.')
-    $list.Add('The bundled AmneziaWG build includes receive counters, handshake timestamps and in-memory MTU updates from tools/observer.')
+    $list.Add('Tungsten adapts the bundled AmneziaWG module in tools/observer for counters, handshake timing, MTU updates, TCP clock resolution, buffer ownership, UDP port reservations and Windows packet batching.')
     $list.Add('The Microsoft Edge WebView2 Runtime must be installed separately on Windows.')
     $list.Add('')
     $goRoot = Invoke-GoTool env GOROOT

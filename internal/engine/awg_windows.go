@@ -15,6 +15,7 @@ import (
 	"github.com/amnezia-vpn/amneziawg-go/v3/tun/netstack"
 	"github.com/amnezia-vpn/amneziawg-windows/v3/conf"
 	"tungsten/internal/model"
+	"tungsten/internal/udpport"
 	"tungsten/internal/wgconf"
 )
 
@@ -41,8 +42,15 @@ func parseWG(src string) (*conf.Config, error) {
 	return c, nil
 }
 
-func (s *Session) openWG(c *conf.Config) error {
-	return s.openWGUsing(c, conn.NewDefaultBind(), mtuDiscovery{readRouteLimits, checkPathMTU})
+func (s *Session) openWG(c *conf.Config, port *udpport.Reservation) error {
+	var peer netip.AddrPort
+	if port != nil && len(c.Peers) == 1 {
+		ep := c.Peers[0].Endpoint
+		if ip, err := netip.ParseAddr(ep.Host); err == nil {
+			peer = netip.AddrPortFrom(ip, uint16(ep.Port))
+		}
+	}
+	return s.openWGUsing(c, port.Bind(conn.NewDefaultBind(), peer), mtuDiscovery{readRouteLimits, checkPathMTU})
 }
 
 // Split rules are enforced before Dial. The in-memory WireGuard device
@@ -170,7 +178,7 @@ func (s *Session) openWGUsing(c *conf.Config, bind conn.Bind, discovery mtuDisco
 		}
 		q.log(format, args...)
 	}
-	ad := device.NewDevice(dev, bind, logger)
+	ad := device.NewDevice(batchWGReads(dev, bind.BatchSize()), bind, logger)
 	s.shutdown = ad.Close
 	if ad.IpcSet(uapi) != nil {
 		return errors.New("Не удалось запустить WG. Проверьте конфигурацию и ListenPort")

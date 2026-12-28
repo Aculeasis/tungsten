@@ -62,7 +62,7 @@ The script selects the `tungstendev` build tag for the local client, helper and 
 
 The script compiles Dev executables with their own Windows resources in a temporary directory. An interrupted Dev build leaves the resources under `cmd` untouched. The script restores the caller's build environment and removes its temporary package and observer directories. The shared dependency cache remains available. A `-TrafficCheck` build retains its verified probe in the separate directory printed by the script. Keep the Dev client in `dist\Tungsten\`.
 
-[The build script](../tools/build.ps1) verifies dependencies, embeds Windows resources and runs [the observer tool](../tools/observer/main.go) on a verified copy of AmneziaWG. A plain `go build` uses the initial route estimate and omits the hooks for receive counters and live MTU changes. The packaged engine tests verify the advertised TCP MSS and transfer data between in-memory peers over a simulated path with a smaller MTU.
+[The build script](../tools/build.ps1) verifies dependencies, embeds Windows resources and runs [the observer tool](../tools/observer/main.go) on a verified copy of AmneziaWG. A plain `go build` uses the initial route estimate and omits the hooks for receive counters, live MTU changes, direct queue reads, Windows registered I/O batches and UDP port reservations. The packaged engine tests verify the advertised TCP MSS and transfer data between in-memory peers over a simulated path with a smaller MTU.
 
 With `-Test`, Go tests and vet run against the observer build. The script checks the WinDivert archive hash and driver signature. The packaged filter tests call DLL helpers without opening capture. [Test-Bundle.ps1](../tools/Test-Bundle.ps1) verifies the files against the manifest and checks the ZIP when requested.
 
@@ -123,4 +123,28 @@ In the guest, run the following command. To investigate concurrency, add `-race`
 
 ```powershell
 .\traffic-check.test.exe -test.v -confirm-isolated-disposable-vm
+```
+
+### Packet and transport regression tests in a VM
+
+Compile the following test binaries on the build machine with the packaged module. The commands leave the observer's temporary module under `build`.
+
+```powershell
+$mod = go run -mod=readonly ./tools/observer
+if ($LASTEXITCODE) { throw 'Observer preparation failed' }
+go test -mod=readonly "-modfile=$mod" -c -o .\build\packet.test.exe ./internal/packet
+go test -mod=readonly "-modfile=$mod" -c -o .\build\udpport.test.exe ./internal/udpport
+go test -mod=readonly "-modfile=$mod" -tags tungstenriotest -c -o .\build\rio.test.exe ./internal/engine
+```
+
+Copy only the test executables into the isolated guest. Run these commands there. The SOCKS5 and Xray checks exercise process selection and real local proxies with simulated packet capture. The transport tests open real UDP sockets, including wildcard binds. A skipped registered I/O test means that the backend still needs verification on a supported guest.
+
+```powershell
+$env:TUNGSTEN_TEST_PROXY_VM = '1'
+.\packet.test.exe -test.v -test.run '^TestProcessProxyReplyBatches$'
+$env:TUNGSTEN_REQUIRE_OBSERVER = '1'
+$env:TUNGSTEN_TEST_UDP_RESERVATION = '1'
+.\udpport.test.exe -test.v -test.run '^TestWindowsReservedBinds$'
+$env:TUNGSTEN_TEST_RIO_VM = '1'
+.\rio.test.exe -test.v -test.run '^TestRIOBatches$'
 ```

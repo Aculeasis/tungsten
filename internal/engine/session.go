@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"tungsten/internal/model"
+	"tungsten/internal/udpport"
 )
 
 type Snapshot struct {
@@ -39,13 +40,13 @@ type Session struct {
 }
 
 func Validate(p model.Profile) error {
-	_, err := prepare(p)
+	_, err := prepare(p, nil)
 	return err
 }
 
 // Parsing is also the preflight check. Keep its result for this Open only,
 // since the service may change WG routes between validation and startup.
-func prepare(p model.Profile) (func(*Session) error, error) {
+func prepare(p model.Profile, port *udpport.Reservation) (func(*Session) error, error) {
 	if p.Native == "" {
 		return nil, errors.New("Требуется проверить несовместимые настройки профиля перед подключением")
 	}
@@ -55,7 +56,7 @@ func prepare(p model.Profile) (func(*Session) error, error) {
 		if err != nil {
 			return nil, err
 		}
-		return func(s *Session) error { return s.openWG(cfg) }, nil
+		return func(s *Session) error { return s.openWG(cfg, port) }, nil
 	case "xray", "socks5":
 		cfg, err := parseXray(p.Native)
 		if err != nil {
@@ -68,10 +69,14 @@ func prepare(p model.Profile) (func(*Session) error, error) {
 }
 
 func Open(parent context.Context, p model.Profile) (*Session, error) {
+	return OpenWithTransport(parent, p, nil)
+}
+
+func OpenWithTransport(parent context.Context, p model.Profile, port *udpport.Reservation) (*Session, error) {
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
-	start, err := prepare(p)
+	start, err := prepare(p, port)
 	if err != nil {
 		return nil, err
 	}

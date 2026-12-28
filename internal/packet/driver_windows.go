@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/sys/windows"
 	"tungsten/internal/instance"
+	"tungsten/internal/udpport"
 )
 
 // WinDivert 2.2 WINDIVERT_ADDRESS, including the reserved union.
@@ -35,6 +36,7 @@ type divertDriver struct {
 	open, recv, send, shutdown, close, checksums *windows.Proc
 	recvEx, sendEx                               *windows.Proc
 	network, sockets                             windows.Handle
+	transport                                    *udpport.Reservation
 }
 
 const (
@@ -42,7 +44,7 @@ const (
 	clientPackets = "outbound and !loopback and (tcp or udp or (fragment and (protocol == 6 or protocol == 17)))"
 )
 
-func loadDivert(path string) (*divertDriver, error) {
+func loadDivert(path string, plan udpport.Plan) (*divertDriver, error) {
 	if err := verifyDriver(path); err != nil {
 		return nil, err
 	}
@@ -73,7 +75,7 @@ func loadDivert(path string) (*divertDriver, error) {
 	}
 	// Non-initial fragments lack a TCP/UDP header. Include them so they cannot
 	// bypass the decision made for the first fragment.
-	d.network, err = d.openHandle(clientPackets, 0, 0)
+	d.network, d.transport, err = openNetwork(plan, d.openHandle)
 	if err != nil {
 		d.close.Call(uintptr(d.sockets))
 		d.library.Release()
@@ -82,10 +84,13 @@ func loadDivert(path string) (*divertDriver, error) {
 	return d, nil
 }
 
+// The data-path calls are synchronous (no OVERLAPPED). SyscallN keeps the
+// arguments live through the call without moving count and address fields
+// to the heap on every packet. Keep pointer conversions in the argument list.
 func (d *divertDriver) receiveBatch(data []byte, addresses []divertAddress) (int, int, error) {
 	var n uint32
 	addrLen := uint32(len(addresses) * int(unsafe.Sizeof(divertAddress{})))
-	ok, _, err := d.recvEx.Call(uintptr(d.network), uintptr(unsafe.Pointer(&data[0])),
+	ok, _, err := syscall.SyscallN(d.recvEx.Addr(), uintptr(d.network), uintptr(unsafe.Pointer(&data[0])),
 		uintptr(len(data)), uintptr(unsafe.Pointer(&n)), 0,
 		uintptr(unsafe.Pointer(&addresses[0])), uintptr(unsafe.Pointer(&addrLen)), 0)
 	runtime.KeepAlive(data)
@@ -109,7 +114,7 @@ func (d *divertDriver) injectBatch(data []byte, addresses []divertAddress) error
 	}
 	var n uint32
 	addrLen := len(addresses) * int(unsafe.Sizeof(divertAddress{}))
-	ok, _, err := d.sendEx.Call(uintptr(d.network), uintptr(unsafe.Pointer(&data[0])),
+	ok, _, err := syscall.SyscallN(d.sendEx.Addr(), uintptr(d.network), uintptr(unsafe.Pointer(&data[0])),
 		uintptr(len(data)), uintptr(unsafe.Pointer(&n)), 0,
 		uintptr(unsafe.Pointer(&addresses[0])), uintptr(addrLen), 0)
 	runtime.KeepAlive(data)
@@ -164,8 +169,9 @@ func (d *divertDriver) inject(data []byte, addr *divertAddress) error {
 		return errPacket
 	}
 	var n uint32
-	ok, _, err := d.send.Call(uintptr(d.network), uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)), uintptr(unsafe.Pointer(&n)), uintptr(unsafe.Pointer(addr)))
+	ok, _, err := syscall.SyscallN(d.send.Addr(), uintptr(d.network), uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)), uintptr(unsafe.Pointer(&n)), uintptr(unsafe.Pointer(addr)))
 	runtime.KeepAlive(data)
+	runtime.KeepAlive(addr)
 	if ok == 0 {
 		return err
 	}
@@ -179,8 +185,9 @@ func (d *divertDriver) fixChecksums(data []byte, addr *divertAddress) bool {
 	if len(data) == 0 {
 		return false
 	}
-	ok, _, _ := d.checksums.Call(uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)), uintptr(unsafe.Pointer(addr)), 0)
+	ok, _, _ := syscall.SyscallN(d.checksums.Addr(), uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)), uintptr(unsafe.Pointer(addr)), 0)
 	runtime.KeepAlive(data)
+	runtime.KeepAlive(addr)
 	return ok != 0
 }
 
@@ -190,7 +197,8 @@ func (d *divertDriver) interrupt() {
 }
 
 func (d *divertDriver) release() {
-	d.close.Call(uintptr(d.network))
+	ok, _, _ := d.close.Call(uintptr(d.network))
+	d.transport.Retire(ok != 0)
 	d.close.Call(uintptr(d.sockets))
 	d.library.Release()
 }

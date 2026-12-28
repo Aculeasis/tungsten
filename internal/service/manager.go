@@ -139,9 +139,14 @@ func New(dir, driver string, offline bool) (*Manager, error) {
 	m := &Manager{ctx: ctx, cancel: cancel, dir: dir, driver: driver, offline: offline, data: d, sessions: map[string]*active{}, problems: map[string]*model.UserError{}}
 	m.stopWaiters = make(map[string]int)
 	m.runScript = executeScript
-	m.open = func(ctx context.Context, p model.Profile) (runtime, error) { return engine.Open(ctx, p) }
+	m.open = func(ctx context.Context, p model.Profile) (runtime, error) {
+		if c, ok := m.capture.(*packet.Capture); ok {
+			return engine.OpenWithTransport(ctx, p, c.TransportPort())
+		}
+		return engine.Open(ctx, p)
+	}
 	m.intercept = func(ctx context.Context, path string, fn packet.Decide) (capture, error) {
-		return packet.Start(ctx, path, fn)
+		return packet.StartWithTransport(ctx, path, fn, m.transportPlan())
 	}
 	if m.find(d.Selected) == nil && len(d.Profiles) != 0 {
 		m.data.Selected = d.Profiles[0].ID
