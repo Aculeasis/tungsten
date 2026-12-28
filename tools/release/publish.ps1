@@ -8,7 +8,8 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-if ($Tag -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-beta(\.(0|[1-9][0-9]*))?)?$') { throw 'Invalid release tag.' }
+. "$PSScriptRoot/notes.ps1"
+if ($Tag -cnotmatch $releaseTagPattern) { throw 'Invalid release tag.' }
 $version = $Tag.Substring(1)
 $files = @("Tungsten-$version-windows-amd64-portable.zip","Tungsten-$version-windows-amd64-setup.exe",
            "Tungsten-$version-source.zip",'update.json','update.json.sig')
@@ -25,8 +26,12 @@ try {
     if ($LASTEXITCODE) { throw 'Cannot identify the build commit.' }
     $tagCommit = & gh api "repos/$Repository/commits/$Tag" --jq .sha
     if ($LASTEXITCODE -or $tagCommit -cne $built) { throw 'The remote tag does not match the build commit.' }
+    $published = @(& gh api --paginate "repos/$Repository/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name')
+    if ($LASTEXITCODE) { throw 'Cannot list published releases.' }
+    $notes = Get-ReleaseNotes -Tag $Tag -Repository $Repository -PublishedTags $published
+    [IO.File]::WriteAllText((Join-Path $PWD 'release-notes.md'), $notes)
     # Publish only a complete draft. Never overwrite assets on an existing tag.
-    $flags = @('--draft','--verify-tag','--generate-notes','--title',"Tungsten $version")
+    $flags = @('--draft','--verify-tag','--notes-file','release-notes.md','--title',"Tungsten $version")
     $publish = @('--draft=false')
     if ($version.Contains('-beta')) { $flags += '--prerelease'; $publish += @('--prerelease','--latest=false') }
     $files += 'SHA256SUMS.txt'
