@@ -981,7 +981,7 @@ test("compact updates preserve the selected controls, actual policy, and idle me
   const h=harness("main"); await h.settle();
   const p=h.state.profiles[0];
   h.state.revision="first";
-  Object.assign(p,{state:"connected",active:true,local:false,global:true,changed:true,kind:"xray",liveKind:"awg",rttMs:34,lossPercent:0,txRate:128,rxRate:0});
+  Object.assign(p,{state:"connected",active:true,local:false,global:true,changed:true,kind:"xray",liveKind:"awg",rttMs:34,recentCount:0,recentTotal:100,txRate:128,rxRate:0});
   h.intervals[0](); await h.settle();
   const power=h.doc.querySelector(".power"),loss=h.doc.querySelector("#stat-loss");
   const tx=h.doc.querySelector("#stat-send").parentElement,rx=h.doc.querySelector("#stat-receive").parentElement;
@@ -992,7 +992,7 @@ test("compact updates preserve the selected controls, actual policy, and idle me
   assert.match(loss.parentElement.textContent,/Потери/);
   const wt=h.window.wt;
   h.window.wt=async(method,params) => {
-    if(method==="state" && params.revision==="first") return {revision:"first",updates:[{...p,lossPercent:0.21,txRate:0,rxRate:1024}]};
+    if(method==="state" && params.revision==="first") return {revision:"first",updates:[{...p,recentCount:21,recentTotal:10000,txRate:0,rxRate:1024}]};
     return wt(method,params);
   };
   h.intervals[0](); await h.settle();
@@ -1269,7 +1269,7 @@ test("a late profile read cannot replace or stall the latest gear selection",asy
 
 test("quality metrics distinguish zero, missing and TCP retries",async () => {
   const h=harness("main"); await h.settle();
-  Object.assign(h.state.profiles[0],{state:"connected",active:true,quality:"handshake",rttMs:57.25,lossPercent:0});
+  Object.assign(h.state.profiles[0],{state:"connected",active:true,quality:"handshake",rttMs:57.25,lossPercent:0,recentCount:0,recentTotal:500});
   h.intervals[0](); await h.settle();
   assert.equal(h.doc.querySelector("#stat-loss").textContent,"0%");
   assert.match(h.doc.querySelector("#stat-ping").textContent,/57,25|57\.25/);
@@ -2255,16 +2255,20 @@ test("quality tooltips show only observed data and preserve idle values in both 
     h.state.settings.language=language;
     const p=h.state.profiles[0];
     Object.assign(p,{state:"connected",active:true,quality:"handshake",rttMs:0.5,rttAt:1700000000,
-      lossPercent:0.001,lossCount:1,sampleCount:100000,recentCount:1,recentTotal:100000});
+      lossPercent:0.12,lossCount:240,sampleCount:200000,recentCount:1,recentTotal:100000});
     h.intervals[0](); await h.settle();
     const ping=h.doc.querySelector("#stat-ping"), loss=h.doc.querySelector("#stat-loss");
     assert.equal(loss.textContent,language==="ru" ? "<0,01%" : "<0.01%");
     assert.match(statHelp(ping),language==="ru" ? /Измерено: \d\d:\d\d:\d\d/ : /Measured: \d\d:\d\d:\d\d/);
-    assert.match(statHelp(loss),language==="ru" ? /За сеанс: 1 \/ .*пакетов/ : /Session: 1 \/ .*packets/);
-    assert.match(statHelp(loss),language==="ru" ? /За последнюю минуту: <0,01%/ : /Last minute: <0.01%/);
+    assert.match(statHelp(loss),language==="ru" ? /За сеанс: 0,12% \(240 \/ 200\s000\)/ : /Session: 0\.12% \(240 \/ 200,000\)/);
+    assert.match(statHelp(loss),language==="ru" ? /последние 10 минут/ : /last 10 minutes/);
+    assert.doesNotMatch(statHelp(loss),/За последнюю минуту:|Last minute:/);
     const title=statHelp(loss);
+    delete p.recentTotal;
+    p.recentCount=0;
     h.intervals[0](); await h.settle();
     assert.equal(h.doc.querySelector("#stat-loss"),loss);
+    assert.equal(loss.textContent,"—");
     assert.equal(statHelp(loss),title);
     Object.assign(p,{kind:"socks5",quality:"tcp",rttAt:0,lossPercent:0,lossCount:0,sampleCount:0,recentTotal:0});
     h.intervals[0](); await h.settle();

@@ -6,11 +6,14 @@ import (
 	"tungsten/internal/model"
 )
 
-// One bounded ring per active profile, sampled by the service tick only.
+const packetLossWindow = 10 * time.Minute
+
+// One bounded ring per active profile, sampled once a second by the service.
+// Keep both endpoints so a full window has a baseline to subtract.
 // There is no timer, clock read or allocation for this window per packet.
 type qualityWindow struct {
 	first   time.Time
-	samples [61]qualityPoint
+	samples [packetLossWindow/time.Second + 1]qualityPoint
 	next    int
 }
 type qualityPoint struct {
@@ -26,17 +29,22 @@ func (w *qualityWindow) update(now time.Time, link *model.Link) {
 	if w.first.IsZero() {
 		w.first = now
 	}
+	window := packetLossWindow
+	if link.Quality == "tcp" {
+		window = time.Minute
+	}
+	samples := w.samples[:window/time.Second+1]
 	cur := qualityPoint{at: now, lost: link.LossCount, total: link.SampleCount}
-	w.samples[w.next] = cur
-	w.next = (w.next + 1) % len(w.samples)
+	samples[w.next] = cur
+	w.next = (w.next + 1) % len(samples)
 	base := qualityPoint{}
-	if now.Sub(w.first) >= time.Minute {
-		// If there was a long pause, never attribute bytes spanning that
-		// pause to the last minute. A missing interval is not a zero.
+	if now.Sub(w.first) >= window {
+		// Ignore samples before the window after a long pause.
+		// Allow half a tick of scheduling jitter at the boundary.
 		base = cur
-		for i := range w.samples {
-			p := w.samples[i]
-			if p.at.Before(base.at) && now.Sub(p.at) <= time.Minute+500*time.Millisecond {
+		for i := range samples {
+			p := samples[i]
+			if p.at.Before(base.at) && now.Sub(p.at) <= window+500*time.Millisecond {
 				base = p
 			}
 		}

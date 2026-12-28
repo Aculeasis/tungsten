@@ -103,7 +103,7 @@ A successful FreeIPAPI response ends the checks. If ipify supplies the address, 
 
 A dash means no current sample. A measured zero is a valid result.
 
-- **WireGuard and AmneziaWG.** A completed handshake confirms the session. Ping times a locally initiated handshake. [Inbound loss](../internal/engine/quality.go) estimates gaps in accepted packet numbers for each peer and counter generation. Receiving `100, 103` gives two gaps out of four. A late `101` reduces the estimate from 50% to 25%.
+- **WireGuard and AmneziaWG.** A completed handshake confirms the session. Ping times a locally initiated handshake. [Inbound loss](../internal/engine/quality.go) estimates gaps in accepted packet numbers for each peer and counter generation. Receiving `100, 103` gives two gaps out of four. A late `101` reduces the estimate from 50% to 25%. The panel shows loss over the [last 10 minutes](../internal/service/quality.go) or since connection if the session is shorter. Hover over the label to see the percentage and packet counts for the whole session.
 - **Xray and SOCKS5.** Ready means the profile accepts traffic and occupies a slot. Receiving data confirms the connection. [TCP measurements](../internal/engine/tcp_xray.go) describe the outer socket to the proxy. The share of retransmitted bytes cannot establish an IP packet loss rate. A UDP exchange may provide no TCP sample.
 
 Windows TCP_INFO_v2 reports retransmission timeout episodes and early probe episodes separately. Both counts are cumulative across observed sockets. A single early probe can account for a large share of the bytes sent during a download, so the percentage appears only in **Connection statistics**.

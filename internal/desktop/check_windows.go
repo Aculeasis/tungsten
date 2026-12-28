@@ -123,15 +123,14 @@ func (c *checker) inspect(w *window) {
    if(stage===0&&r.selected==="home"){
      const active=!!r.profiles[0].recentTotal;
      const helpFor=value=>document.getElementById(value.parentElement.getAttribute("aria-describedby")).textContent;
-     const recent=()=>helpFor(document.querySelector('#stat-loss')).includes("За последнюю минуту");
-     while(recent()!==active && --attempts>0)await new Promise(r=>setTimeout(r,25));
+     const expectedLoss=active?"0,4%%":"—";
+     while(document.querySelector('#stat-loss')?.textContent!==expectedLoss && --attempts>0)await new Promise(r=>setTimeout(r,25));
      const ping=document.querySelector('#stat-ping'), loss=document.querySelector('#stat-loss');
      while(!document.querySelector(".country-flag")?.naturalWidth&&--attempts>0)await new Promise(r=>setTimeout(r,25));
      ok=ok&&attempts>0&&document.querySelector("#external-ip")?.textContent==="203.0.113.42 (NL, Amsterdam)"
        &&ping?.textContent==="36,5 мс"&&helpFor(ping).includes("Измерено")
-       &&loss?.textContent==="0,12%%"&&helpFor(loss).includes("За сеанс")
-       &&document.querySelectorAll(".stat.moving .direction").length===(active?2:0)
-       &&(active?helpFor(loss).includes("0,4%%"):!recent());
+       &&loss?.textContent===expectedLoss&&helpFor(loss).includes("За сеанс: 0,12%%")
+       &&document.querySelectorAll(".stat.moving .direction").length===(active?2:0);
    }
    if(stage===0&&r.selected!=="home"){
      const selected=r.profiles.find(p=>p.id===r.selected);

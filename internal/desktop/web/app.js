@@ -629,10 +629,13 @@
     const fresh=sample && sample.at>=now-interval-10 && sample.at<=now;
     const viaProxy=fresh && sample.ms>0 ? number(sample.ms)+(language==="ru" ? " мс" : " ms") : "—";
     const tcpTimeouts=p.quality==="tcp" ? number(p.tcpTimeouts ?? 0) : "—";
+    const validCount=v => Number.isFinite(v) && v>=0;
+    const recent=validCount(p.recentCount) && validCount(p.recentTotal) && p.recentTotal>0
+      ? 100*p.recentCount/p.recentTotal : null;
     const values = statsProfile ? {uptimeValue:duration(p.since),ping,viaProxy,tcpTimeouts,
       tcpProbes:p.quality==="tcp" ? number(p.tcpProbes ?? 0) : "—",loss:percent(p.lossPercent)} :
       {uptimeValue:duration(p.since),send:formatRate(p.txRate),receive:formatRate(p.rxRate),totalSent:formatBytes(p.tx),totalReceived:formatBytes(p.rx),
-        ping:proxy && !state.settings.disableProxyChecks ? viaProxy : ping,loss:proxy ? tcpTimeouts : percent(p.lossPercent)};
+        ping:proxy && !state.settings.disableProxyChecks ? viaProxy : ping,loss:proxy ? tcpTimeouts : percent(recent)};
     if (statsProfile) updateLatencyChart(p,now);
     for (const [key,value] of Object.entries(values)) {
       const n = $("#stat-"+key);
@@ -642,7 +645,7 @@
         n.parentElement.classList.toggle("moving",(key === "send" ? p.txRate : p.rxRate) > 0);
     }
     // Keep an open tooltip current without rebuilding controls on each poll.
-    const signature=JSON.stringify([language,proxy,Number.isFinite(p.rttMs),p.rttAt,p.lossCount,p.sampleCount,p.recentCount,p.recentTotal,fresh,sample?.at]);
+    const signature=JSON.stringify([language,proxy,Number.isFinite(p.rttMs),p.rttAt,p.lossCount,p.sampleCount,p.lossPercent,proxy && recent,fresh,sample?.at]);
     if (stats._qualitySignature === signature) return;
     stats._qualitySignature=signature;
     const measured=at=>{
@@ -656,13 +659,13 @@
     };
     if (proxy) help.update("viaProxy",fresh ? (sample.ms ? measured(sample.at) : "\n"+t("checkFailed")) : "");
     let lossTitle="";
-    const validCount=v => Number.isFinite(v) && v>=0;
     if (validCount(p.lossCount) && validCount(p.sampleCount) && p.sampleCount>0) {
-      const unit=proxy ? (language === "ru" ? "байт" : "bytes") : (language === "ru" ? "пакетов" : "packets");
-      lossTitle += "\n" + (language === "ru" ? "За сеанс: " : "Session: ") + number(p.lossCount) + " / " + number(p.sampleCount) + " " + unit;
+      const counts=number(p.lossCount)+" / "+number(p.sampleCount);
+      lossTitle="\n"+(language === "ru" ? "За сеанс: " : "Session: ") +
+        (proxy ? counts+(language === "ru" ? " байт" : " bytes") : percent(p.lossPercent)+" ("+counts+")");
     }
-    if (validCount(p.recentCount) && validCount(p.recentTotal) && p.recentTotal>0) {
-      lossTitle += "\n" + (language === "ru" ? "За последнюю минуту: " : "Last minute: ") + percent(100*p.recentCount/p.recentTotal);
+    if (proxy && recent != null) {
+      lossTitle += "\n" + (language === "ru" ? "За последнюю минуту: " : "Last minute: ") + percent(recent);
     }
     help.update(proxy ? "tcpRTT" : "handshakeRTT",Number.isFinite(p.rttMs) ? measured(p.rttAt) : "");
     help.update(proxy ? "tcpRetries" : "rxLoss",lossTitle);

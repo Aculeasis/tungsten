@@ -7,12 +7,40 @@ import (
 	"tungsten/internal/model"
 )
 
-func TestRecentQualityReflectsBurstsAndIdle(t *testing.T) {
+func TestPacketLossOverLastTenMinutes(t *testing.T) {
+	var w qualityWindow
+	start := time.Now()
+	for sec := 0; sec <= 1201; sec++ {
+		// One initial loss and a burst at the one-minute mark.
+		link := model.Link{Quality: "handshake", LossCount: 1, SampleCount: uint64(100 + sec*10)}
+		if sec >= 60 {
+			link.LossCount += 5
+		}
+		w.update(start.Add(time.Duration(sec)*time.Second), &link)
+		wantLost, wantTotal := link.LossCount, link.SampleCount
+		if sec >= 600 {
+			wantLost, wantTotal = 5, 6000
+		}
+		if sec >= 660 {
+			wantLost = 0
+		}
+		if link.RecentCount != wantLost || link.RecentTotal != wantTotal {
+			t.Fatalf("at %ds got %d/%d, want %d/%d", sec, link.RecentCount, link.RecentTotal, wantLost, wantTotal)
+		}
+	}
+	link := model.Link{Quality: "handshake", LossCount: 6, SampleCount: 12110}
+	w.update(start.Add(31*time.Minute), &link)
+	if link.RecentCount != 0 || link.RecentTotal != 0 || link.LossCount != 6 || link.SampleCount != 12110 {
+		t.Fatalf("expected only session totals after idle, got %+v", link)
+	}
+}
+
+func TestTCPRetriesOverLastMinute(t *testing.T) {
 	var w qualityWindow
 	start := time.Now()
 	check := func(second int, lost, total, expectedLoss, expectedTotal uint64) {
 		t.Helper()
-		link := model.Link{LossCount: lost, SampleCount: total}
+		link := model.Link{Quality: "tcp", LossCount: lost, SampleCount: total}
 		w.update(start.Add(time.Duration(second)*time.Second), &link)
 		if link.RecentCount != expectedLoss || link.RecentTotal != expectedTotal || link.SampleCount != total || link.LossCount != lost {
 			t.Fatalf("at %d got %+v expected %d/%d", second, link, expectedLoss, expectedTotal)

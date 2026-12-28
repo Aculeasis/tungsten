@@ -344,8 +344,8 @@ const fieldHelp = {
     en: "Time for the server to answer the client’s last successful WireGuard handshake. Server-initiated handshakes give no measurement."
   },
   rxLoss: {
-    ru: "Доля пропущенных номеров входящих пакетов за сеанс. Если пакет приходит с опозданием, оценка потерь уменьшается.",
-    en: "Estimated share of missing incoming packets this session, based on gaps in packet numbers. Late arrivals lower the estimate."
+    ru: "На пульте показаны потери входящих пакетов за последние 10 минут. Оценка по пропускам в нумерации снижается, если пакеты приходят с опозданием.",
+    en: "The panel shows estimated incoming packet loss over the last 10 minutes. Gaps in packet numbers indicate loss. Late arrivals lower the estimate."
   },
   tcpRTT: {
     ru: "Задержка до прокси по данным Windows. Если за время опроса появились замеры для нескольких TCP-соединений, показано среднее.",

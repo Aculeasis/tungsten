@@ -23,7 +23,7 @@ const installMock=mode => {
     notifications:true,encryption:false,bypassLan:false,global:false,rules:{apps:[],excludeApps:[],nets:["0.0.0.0/0","::/0"],excludeNets:[]},logLevel:"info",logLimit:1000,onFailure:"direct",
     panelCheckSeconds:30,statsCheckSeconds:5,disableProxyChecks:false};
   const profiles=[
-    {id:"one",name:"Дом",kind:"awg",state:"connected",active:true,quality:"handshake",rttMs:57.25,rttAt:1700000000,lossPercent:0.001,lossCount:1,sampleCount:100000,recentCount:1,recentTotal:100000,endpoint:"192.0.2.1:51820",since:Math.floor(Date.now()/1000)-1234,tx:1240000,rx:5120000,txRate:23000,rxRate:51000,local:true,split:true},
+    {id:"one",name:"Дом",kind:"awg",state:"connected",active:true,quality:"handshake",rttMs:57.25,rttAt:1700000000,lossPercent:0.12,lossCount:120,sampleCount:100000,recentCount:12,recentTotal:3000,endpoint:"192.0.2.1:51820",since:Math.floor(Date.now()/1000)-1234,tx:1240000,rx:5120000,txRate:23000,rxRate:51000,local:true,split:true},
     {id:"two",name:"Работа",kind:"xray",state:"ready",active:true,quality:"tcp",endpoint:"proxy.example:443",local:true,split:true},
     {id:"three",name:"SOCKS",kind:"socks5",state:"off",endpoint:"proxy.example:1080",local:true,split:false}
   ];
@@ -770,7 +770,7 @@ async function checkUpdateUI(page,language,scale) {
           await page.locator(".select-trigger").click();
           assert.deepEqual(await page.locator(".dropdown .profile-kind").allTextContents(),["AWG","Xray","SOCKS5"]);
           await page.locator(".select-trigger").click();
-          assert.equal(await page.locator("#stat-loss").textContent(),"<0,01%");
+          assert.equal(await page.locator("#stat-loss").textContent(),"0,4%");
           await page.locator("#stat-loss").hover();
           await page.waitForTimeout(500);
           assert.equal(await page.locator('#help [role="tooltip"]:visible').count(),0);
@@ -787,14 +787,15 @@ async function checkUpdateUI(page,language,scale) {
             return visible.textContent();
           };
           assert.match(await statHelp("ping"),/Измерено: \d\d:\d\d:\d\d/);
-          assert.match(await statHelp("loss"),/За последнюю минуту: <0,01%/);
+          assert.match(await statHelp("loss"),/За сеанс: 0,12%/);
           await page.screenshot({path:path.join(out,`help-loss-${scale}.png`)});
           await page.evaluate(() => {
             window.__state.settings.language="en";
             window.__tick();
           });
-          await page.waitForFunction(()=>document.querySelector("#stat-loss")?.textContent==="<0.01%");
-          assert.match(await statHelp("loss"),/Last minute: <0.01%/);
+          await page.waitForFunction(()=>document.querySelector("#stat-loss")?.textContent==="0.4%");
+          assert.match(await statHelp("loss"),/Session: 0\.12%/);
+          await page.screenshot({path:path.join(out,`help-loss-en-${scale}.png`)});
           await checkNarrowLayout();
           const metrics=await page.evaluate(async () => {
             const samples=[];
