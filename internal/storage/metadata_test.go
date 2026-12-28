@@ -124,8 +124,6 @@ func TestSaveMetadataRejectsChangesAndInvalidReferences(t *testing.T) {
 		func(d *Data) { d.Restore = []string{NewID()} },
 		func(d *Data) { d.Settings.AutoProfiles = []string{NewID()} },
 		func(d *Data) { d.Settings.Theme = "invalid" },
-		func(d *Data) { d.Settings.PanelCheckSeconds = 0 },
-		func(d *Data) { d.Settings.StatsCheckSeconds = 3601 },
 		func(d *Data) { d.Settings.Rules.Nets = []string{"not-an-address"} },
 		func(d *Data) { d.Approvals = map[string]string{d.Profiles[0].ID: "invalid"} },
 	} {

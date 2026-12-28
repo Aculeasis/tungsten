@@ -74,7 +74,7 @@ func TestSampleLoopback(t *testing.T) {
 	if last.BytesOut < uint64(len(payload)) || last.BytesIn < uint64(len(payload)) {
 		t.Fatalf("missing byte counters: %+v", last)
 	}
-	if _, ok := Delta(first, last); !ok {
+	if _, ok := TimeoutDelta(first, last); !ok {
 		t.Fatal("invalid delta")
 	}
 	if err = client.Close(); err != nil {

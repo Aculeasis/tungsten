@@ -85,7 +85,7 @@ The editor preserves input that the service cannot apply safely. Dropping an uns
 
 Restoring settings keeps the receiving machine's encryption and sign-in launch preferences and disables automatic connections. [Script approval](../internal/service/scripts_windows.go) binds the local profile ID, the four hook commands and their timeout. Replacing a profile by import or changing a command or timeout requires fresh approval. Revocation affects future events.
 
-The receiving machine keeps its connection mode, external IP privacy setting, proxy latency switch and both check intervals. An imported archive cannot enable external checks or increase their frequency.
+The receiving machine keeps its connection mode and external IP privacy setting.
 
 Backup startup lists refer to files. Keeping both copies maps each reference to the newly named copy. Skipping a conflict uses the existing profile of the same kind. If a referenced profile cannot be imported or replaced, restoring settings stops before any of the changes are written.
 
@@ -104,13 +104,7 @@ A successful FreeIPAPI response ends the checks. If ipify supplies the address, 
 A dash means no current sample. A measured zero is a valid result.
 
 - **WireGuard and AmneziaWG.** A completed handshake confirms the session. Ping times a locally initiated handshake. [Inbound loss](../internal/engine/quality.go) estimates gaps in accepted packet numbers for each peer and counter generation. Receiving `100, 103` gives two gaps out of four. A late `101` reduces the estimate from 50% to 25%. The panel shows loss over the [last 10 minutes](../internal/service/quality.go) or since connection if the session is shorter. Hover over the label to see the percentage and packet counts for the whole session.
-- **Xray and SOCKS5.** Ready means the profile accepts traffic and occupies a slot. Receiving data confirms the connection. [TCP measurements](../internal/engine/tcp_xray.go) describe the outer socket to the proxy. The share of retransmitted bytes cannot establish an IP packet loss rate. A UDP exchange may provide no TCP sample.
-
-Windows TCP_INFO_v2 reports retransmission timeout episodes and early probe episodes separately. Both counts are cumulative across observed sockets. A single early probe can account for a large share of the bytes sent during a download, so the percentage appears only in **Connection statistics**.
-
-The visible panel [requests a check](../internal/service/latency.go) for the selected, connected proxy. Tray and settings polls do not request checks. **Preferences → Network → Connection statistics** sets the intervals for all SOCKS5 and Xray profiles. Both accept whole seconds from 1 to 3600. The defaults are 30 seconds on the panel and 5 seconds in details. The service applies changes on the next poll and measures the interval from the last check start, including when switching views.
-
-Each [HTTPS check](../internal/engine/latency.go) requests one byte from `speed.cloudflare.com` via that session with no direct fallback or redirects. Timing starts after TLS setup and ends at response headers, so it includes server processing. The pooled connection is separate from application counters and passive TCP samples. Failures leave a gap in the minute chart and never change session state. Disabling checks cancels pending work, clears the samples and restores the passive TCP RTT on the panel. The interval settings are preserved.
+- **Xray and SOCKS5.** Ready means the profile accepts traffic and occupies a slot. Receiving data confirms the connection. Ping shows the [round-trip time reported by Windows](../internal/engine/tcp_xray.go) for TCP connections to the proxy. Tungsten averages fresh readings across connections and keeps the last value when idle. TCP timeouts count retransmission timeout episodes across observed connections. UDP traffic alone may provide no TCP sample.
 
 ## Why does an empty MTU differ from 1420?
 

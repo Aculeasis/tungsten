@@ -22,8 +22,7 @@ const installMock=mode => {
   },bypassLan:"inherit",onFailure:"inherit"});
   const settings={language:"ru",theme:"dark",startup:"off",autoProfiles:[],launch:false,minimized:false,connectOnLaunch:false,
     closeToTray:true,confirmExit:true,disconnectOnExit:false,confirmDisconnect:false,confirmReconnect:false,confirmDelete:false,
-    notifications:true,encryption:false,bypassLan:false,global:false,rules:{apps:[],excludeApps:[],nets:["0.0.0.0/0","::/0"],excludeNets:[]},logLevel:"info",logLimit:1000,onFailure:"direct",
-    panelCheckSeconds:30,statsCheckSeconds:5,disableProxyChecks:false};
+    notifications:true,encryption:false,bypassLan:false,global:false,rules:{apps:[],excludeApps:[],nets:["0.0.0.0/0","::/0"],excludeNets:[]},logLevel:"info",logLimit:1000,onFailure:"direct"};
   const profiles=[
     {id:"one",name:"Дом",kind:"awg",state:"connected",active:true,quality:"handshake",rttMs:57.25,rttAt:1700000000,lossPercent:0.12,lossCount:120,sampleCount:100000,recentCount:12,recentTotal:3000,endpoint:"192.0.2.1:51820",since:Math.floor(Date.now()/1000)-1234,tx:1240000,rx:5120000,txRate:23000,rxRate:51000,local:true,split:true},
     {id:"two",name:"Работа",kind:"xray",state:"ready",active:true,quality:"tcp",endpoint:"proxy.example:443",local:true,split:true},
@@ -387,32 +386,6 @@ async function checkUpdateUI(page,language,scale) {
             await page.screenshot({path:path.join(out,"failure-"+language+"-"+scale+".png")});
             await failure.selectOption("direct");
             await page.waitForFunction(()=>window.__state.settings.onFailure==="direct");
-            const checks=page.locator(".proxy-checks");
-            await checks.scrollIntoViewIfNeeded();
-            const panelInterval=checks.getByRole("spinbutton").first(), statsInterval=checks.getByRole("spinbutton").last();
-            assert.equal(await panelInterval.inputValue(),"30");
-            assert.equal(await statsInterval.inputValue(),"5");
-            await page.screenshot({path:path.join(out,`proxy-settings-${language}-${scale}.png`)});
-            await panelInterval.fill("75");
-            await panelInterval.press("Tab");
-            assert.ok(await statsInterval.evaluate(el=>el===document.activeElement));
-            await statsInterval.fill("8");
-            await statsInterval.press("Enter");
-            await page.waitForFunction(()=>window.__state.settings.panelCheckSeconds===75 && window.__state.settings.statsCheckSeconds===8);
-            await statsInterval.fill("12");
-            assert.ok(await page.evaluate(async()=>await window.wtConfirmClose() && window.__state.settings.statsCheckSeconds===12),
-              "native exit should commit the focused interval");
-            await resumeAfterExit(page);
-            await checks.getByRole("button").click();
-            await page.waitForFunction(()=>window.__state.settings.panelCheckSeconds===30 && window.__state.settings.statsCheckSeconds===5);
-            for(const [width,height] of [[800,610],[634,530],[410,480]]){
-              await page.setViewportSize({width,height});
-              await checks.scrollIntoViewIfNeeded();
-              assert.ok(await checks.evaluate(el=>el.scrollWidth<=el.clientWidth+1 &&
-                [...el.querySelectorAll("button,input,label")].every(item=>item.scrollWidth<=item.clientWidth+1 &&
-                item.getBoundingClientRect().right<=innerWidth)),language+" latency settings "+width);
-            }
-            await page.setViewportSize(viewport);
             const first=page.locator(".rule-list").first();
             await networks.first().press("F2");
             await address.fill("198.51.100.0/24");
@@ -838,12 +811,10 @@ async function checkUpdateUI(page,language,scale) {
               const now=Math.floor(Date.now()/1000);
               Object.assign(window.__state.profiles[2],{name:lang==="ru"?"Париж":"Paris",state:"connected",active:true,
                 since:now-67,externalIP:{address:"203.0.113.8",country:"NL",city:"Amsterdam"},
-                quality:"tcp",rttMs:0.73,rttAt:now,lossPercent:29.9,lossCount:2990,sampleCount:10000,
-                tx:277176,rx:116234650,tcpTimeouts:0,tcpProbes:2,
-                latency:[81,85,86,80,79,84,91,87,82,79,83,84].map((ms,i)=>({at:now-55+i*5,ms}))});
+                quality:"tcp",rttMs:58.83,rttAt:now,tx:277176,rx:116234650,tcpTimeouts:0});
               window.__tick();
             },language);
-            await page.locator(".stats-open").waitFor();
+            await page.locator("#stat-ping").waitFor();
             await page.waitForFunction(lang=>document.documentElement.lang===lang,language);
             const select=page.locator(".select-trigger");
             await select.press("ArrowDown");
@@ -853,7 +824,8 @@ async function checkUpdateUI(page,language,scale) {
             await page.keyboard.press("Escape");
             assert.ok(await select.evaluate(el=>document.activeElement===el && el.getAttribute("aria-expanded")==="false"));
             assert.equal(await page.locator("#stat-loss").textContent(),"0");
-            assert.equal(await page.locator("#stat-ping").textContent(),language==="ru"?"84 мс":"84 ms");
+            assert.equal(await page.locator("#stat-ping").textContent(),language==="ru"?"58,83 мс":"58.83 ms");
+            assert.match(await page.locator("#stat-ping").locator("..").textContent(),/Ping/);
             await page.screenshot({path:path.join(out,`proxy-${language}-${scale}.png`)});
             for (const height of [610,530,430]) {
               await page.setViewportSize({width:390,height});
@@ -872,15 +844,7 @@ async function checkUpdateUI(page,language,scale) {
               await page.locator(".power:not(.on)").waitFor();
               assert.deepEqual(await positions(),connected,language+" panel moved at "+height);
               await page.evaluate(()=>{window.__state.selected="three";window.__tick();});
-              await page.locator(".stats-open").focus();
-              await page.keyboard.press("Enter");
-              await page.locator(".stats-back:focus").waitFor({timeout:2000});
-              assert.equal(await page.locator("#latency-chart circle").count(),12);
-              assert.equal(await page.locator("#stat-loss").textContent(),language==="ru"?"29,9%":"29.9%");
-              if (height===610) await page.screenshot({path:path.join(out,`statistics-${language}-${scale}.png`)});
-              await checkFit();
-              await page.keyboard.press("Escape");
-              await page.locator(".stats-open:focus").waitFor({timeout:2000});
+              await page.locator("#stat-ping").waitFor();
             }
             await page.setViewportSize(viewport);
             const conflict=language==="ru"
@@ -987,10 +951,6 @@ async function checkUpdateUI(page,language,scale) {
           await page.evaluate(()=>window.wtEvent("open",{section:"advanced"}));
           await page.getByRole("checkbox",{name:"Hide external IP and location"}).check();
           await page.waitForFunction(()=>window.__state.settings.hideExternalIP===true);
-          await page.evaluate(()=>window.wtEvent("open",{section:"network"}));
-          await page.getByRole("checkbox",{name:"Measure latency through the proxy"}).uncheck();
-          await page.waitForFunction(()=>window.__state.settings.disableProxyChecks===true);
-          assert.ok(await page.locator(".proxy-checks input[type=number]").first().isDisabled());
           await page.evaluate(()=>{
             window.__state.online=true;
             Object.assign(window.__state.profiles[0],{active:true,state:"connected"});

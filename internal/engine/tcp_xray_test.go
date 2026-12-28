@@ -21,38 +21,34 @@ func TestPassiveTCPSessionTotals(t *testing.T) {
 	}
 	a, b := new(trackedTCP), new(trackedTCP)
 	totals.add(a, tcpinfo.Info{})
-	if v := totals.result(); v.Loss != nil {
-		t.Fatal("no transmitted bytes cannot establish zero retries")
+	if v := totals.result(); v.Quality != "tcp" || v.RTT != nil || v.TCPTimeouts != 0 {
+		t.Fatal("expected a socket with zero timeouts and no RTT")
 	}
-	totals.add(a, tcpinfo.Info{BytesOut: 1000, BytesRetransmitted: 20, ProbeEpisodes: 1})
 	totals.rttMS = 17
 	first := totals.result()
-	if first.Loss == nil || *first.Loss != 2 || first.RTT == nil || *first.RTT != 17 {
+	if first.RTT == nil || *first.RTT != 17 {
 		t.Fatal("missed first sample")
 	}
-	totals.add(a, tcpinfo.Info{BytesOut: 1500, BytesRetransmitted: 20, ProbeEpisodes: 2})
-	other := tcpinfo.Info{BytesOut: 500, BytesRetransmitted: 40, TimeoutEpisodes: 1, ProbeEpisodes: 3}
+	totals.add(a, tcpinfo.Info{BytesOut: 1500, TimeoutEpisodes: 2})
+	other := tcpinfo.Info{BytesOut: 500, TimeoutEpisodes: 1}
 	totals.add(b, other)
 	totals.add(b, other)
 	totals.rttMS = 22
 	current := totals.result()
-	if first.TCPTimeouts != 0 || first.TCPProbes != 1 || current.TCPTimeouts != 1 || current.TCPProbes != 5 {
-		t.Fatal("duplicate count or conflated early probes with retransmission timeouts")
-	}
-	if current.Loss == nil || *current.Loss != 3 || current.LossCount != 60 || current.SampleCount != 2000 || *first.Loss != 2 || *first.RTT != 17 {
-		t.Fatal("double-counted retransmissions or mutated earlier snapshot")
+	if first.TCPTimeouts != 0 || current.TCPTimeouts != 3 || *first.RTT != 17 || current.Loss != nil {
+		t.Fatal("incorrect timeout total or mutated earlier snapshot")
 	}
 	// All registered sockets have closed. No more bytes to sample.
 	tracker := tcpTracker{totals: totals}
-	if idle := tracker.measure(); idle.Loss == nil || *idle.Loss != 3 || idle.RTT == nil || *idle.RTT != 22 {
+	if idle := tracker.measure(); idle.RTT == nil || *idle.RTT != 22 {
 		t.Fatal("idle must preserve last valid measurements")
 	}
 }
 
 func TestTCPMeasurementWhileBusy(t *testing.T) {
-	tracker := tcpTracker{totals: tcpTotals{sent: 100, retrans: 2, rttMS: 31, measured: true}}
+	tracker := tcpTracker{totals: tcpTotals{rttMS: 31, measured: true}}
 	first := tracker.measure()
-	if first.Loss == nil || *first.Loss != 2 {
+	if first.RTT == nil || *first.RTT != 31 {
 		t.Fatal("expected baseline")
 	}
 	// A new socket invalidates the freshness of the baseline. A concurrent
@@ -61,15 +57,15 @@ func TestTCPMeasurementWhileBusy(t *testing.T) {
 	tracker.sampleMu.Lock()
 	busy := tracker.measure()
 	tracker.sampleMu.Unlock()
-	if busy.Loss == nil || *busy.Loss != 2 || busy.RTT == nil || *busy.RTT != 31 {
+	if busy.RTT == nil || *busy.RTT != 31 {
 		t.Fatal("busy sampler lost the last published measurement")
 	}
-	tracker.totals.sent = 200
-	if next := tracker.measure(); next.Loss == nil || *next.Loss != 1 {
+	tracker.totals.rttMS = 32
+	if next := tracker.measure(); next.RTT == nil || *next.RTT != 32 {
 		t.Fatal("the new socket did not invalidate the cache")
 	}
 	tracker.close()
-	if tracker.measure().Loss != nil {
+	if tracker.measure().RTT != nil {
 		t.Fatal("closed tracker returned live statistics")
 	}
 }
@@ -191,7 +187,7 @@ func TestTCPObserverProfiles(t *testing.T) {
 	if half, ok := c1.(interface{ CloseWrite() error }); !ok || half.CloseWrite() == nil {
 		t.Fatal("Xray reported unsupported half-close as successful")
 	}
-	if got := s1.Snapshot(); got.Quality != "tcp" || got.Loss == nil || got.TCPMSS <= 0 {
+	if got := s1.Snapshot(); got.Quality != "tcp" || got.TCPMSS <= 0 {
 		t.Fatal("first profile did not register its TCP socket")
 	}
 	if got := s2.measure(); got.Quality != "" || got.TCPMSS != 0 {
@@ -266,10 +262,7 @@ func TestShortTCPBeforeFirstPoll(t *testing.T) {
 		t.Fatal("proxy timeout")
 	}
 	first := s.Snapshot()
-	if first.State != "connected" || first.Quality != "tcp" || first.SampleCount == 0 || first.Loss == nil {
+	if first.State != "connected" || first.Quality != "tcp" || first.TCPMSS <= 0 {
 		t.Fatal("short-lived transport was missed")
-	}
-	if next := s.Snapshot(); next.SampleCount != first.SampleCount || next.LossCount != first.LossCount {
-		t.Fatal("transport counted twice")
 	}
 }

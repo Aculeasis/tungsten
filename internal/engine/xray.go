@@ -119,9 +119,6 @@ func (s *Session) openXray(cfg *core.Config) error {
 		return model.Problem("xrayClient")
 	}
 	s.shutdown = func() {
-		if s.latency != nil {
-			s.latency.CloseIdleConnections()
-		}
 		_ = x.Close()
 		tracker.close()
 	}
@@ -171,17 +168,6 @@ func (s *Session) openXray(cfg *core.Config) error {
 		ctx = xsession.ContextWithContent(ctx, &xsession.Content{SkipDNSResolve: true})
 		return core.Dial(ctx, x, xnet.TCPDestination(xnet.DomainAddress(host), 443))
 	}
-	// No counted connection, error tracker or socket observer. A pooled
-	// connection belongs to this session and can outlive a single check.
-	s.latency = latencyTransport(func() (net.Conn, error) {
-		ctx, cancel := context.WithCancel(s.ctx)
-		c, err := s.dialHTTPS(ctx, latencyHost)
-		if err != nil {
-			cancel()
-			return nil, err
-		}
-		return &xrayConn{Conn: c, cancel: cancel}, nil
-	})
 	s.transition("ready", nil)
 	return nil
 }

@@ -139,7 +139,6 @@ func (m *Manager) connect(id string, remember bool) error {
 
 func closeTransport(a *active) {
 	a.clearExternalIP()
-	a.clearLatency()
 	if a.cancel != nil {
 		a.cancel()
 	}
@@ -350,7 +349,6 @@ func (m *Manager) tick(now time.Time) {
 		}
 		m.postUp(a)
 		m.updateExternalIP(a, now)
-		a.collectLatency(now)
 		dt := now.Sub(a.last)
 		if dt > 0 {
 			a.sum.TxRate = perSecond(a.state.Tx-min(a.sum.Tx, a.state.Tx), dt)
@@ -372,7 +370,6 @@ func (m *Manager) tick(now time.Time) {
 				st.revise()
 			}
 			item.ExternalIP = a.sum.ExternalIP
-			item.Latency = a.sum.Latency
 			item.State = a.state.State
 			item.Problem = a.state.Problem
 			item.Since = a.state.Since

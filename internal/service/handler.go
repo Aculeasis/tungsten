@@ -18,9 +18,6 @@ func (m *Manager) Call(req model.Request, elevated bool) (any, error) {
 		if req.PanelVisible {
 			m.notePanel(time.Now())
 		}
-		if req.Mode != "" {
-			m.requestLatency(req.ID, req.Mode, time.Now())
-		}
 		return m.snapshot(req.Revision, req.Logs, req.LogRevision), nil
 	case "clearLogs":
 		m.journal.clear()
@@ -103,16 +100,12 @@ func (m *Manager) Call(req model.Request, elevated bool) (any, error) {
 		if !m.data.Settings.MultiConnect && len(m.sessions) != 0 {
 			return true, m.connect(req.ID, true)
 		}
-		previous := m.sessions[m.data.Selected]
 		d := m.data
 		d.Selected = req.ID
 		if err := m.commitIndex(d); err != nil {
 			return nil, err
 		}
 		// Idle selection and multi-connect browsing leave routes alone.
-		if previous != nil {
-			previous.probe.stop()
-		}
 		st := *m.view.Load()
 		st.base.Selected = d.Selected
 		st.revise()

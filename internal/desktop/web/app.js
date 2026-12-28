@@ -40,7 +40,6 @@
     append(n,children);
   };
   const icons = {
-    back:"M20 12H4m7-7-7 7 7 7", next:"m9 6 6 6-6 6",
     brand: "M2 5h4l2.2 11L11 7h3l2.8 9L19 5h4l-4.1 15h-4L12.5 11 10 20H6z",
     minus: "M5 12h14", close: "m6 6 12 12M18 6 6 18", square: "M5 5h14v14H5z",
     refresh:"M20 7v5h-5M4 17v-5h5m-4-1a8 8 0 0 1 14-4l1 5M4 12l1 5a8 8 0 0 0 14-4",
@@ -238,16 +237,8 @@
     const seconds = Math.max(0, Math.floor(Date.now()/1000 - (Number(since) || Date.now()/1000)));
     return [Math.floor(seconds/3600), Math.floor(seconds/60)%60, seconds%60].map(n => String(n).padStart(2,"0")).join(":");
   };
-  let mainBody, dropdownOpen = false, mainSignature = "", statsProfile = "";
+  let mainBody, dropdownOpen = false, mainSignature = "";
   const isProxy = p => ["socks5","xray"].includes(p?.liveKind || p?.kind);
-  const canCheck = p => state?.online && !state.serviceMismatch && !state.settings.disableProxyChecks &&
-    isProxy(p) && running(p) && p.state==="connected";
-  function showStatistics(open) {
-    statsProfile=open ? state.selected : "";
-    dropdownOpen=false;
-    drawMain(true);
-    $(open ? ".stats-back" : ".stats-open")?.focus();
-  }
   function setDropdown(open) {
     dropdownOpen=open;
     drawMain(true);
@@ -272,8 +263,7 @@
   function drawMain(force = false) {
     const p = selected();
     if (!profiles().length || state.serviceMismatch) dropdownOpen=false;
-    if (!isProxy(p) || !running(p) || p.id!==statsProfile || !state.online || state.serviceMismatch) statsProfile="";
-    const signature = JSON.stringify([state?.online,state?.serviceMismatch,state?.selected,state?.settings?.global,state?.settings?.multiConnect,state?.settings?.disableProxyChecks, profiles().map(x => [x.id,x.name,x.kind]), p && [p.kind,p.liveKind,p.state,p.active,p.endpoint,p.local,p.global,p.split,p.error,p.changed,p.quality], activeCount(), language, dropdownOpen,statsProfile]);
+    const signature = JSON.stringify([state?.online,state?.serviceMismatch,state?.selected,state?.settings?.global,state?.settings?.multiConnect, profiles().map(x => [x.id,x.name,x.kind]), p && [p.kind,p.liveKind,p.state,p.active,p.endpoint,p.local,p.global,p.split,p.error,p.changed,p.quality], activeCount(), language, dropdownOpen]);
     if (!mainBody || (!force && signature === mainSignature)) { updateDots(); updateStats(); return; }
     mainSignature = signature;
     if (state?.serviceMismatch) {
@@ -287,11 +277,6 @@
       iconButton("plusCircle","import",run(() => openSettings("profiles",{import:true}))),
       iconButton("log","log",run(() => openSettings("logs"))),
       iconButton("settings","settings",run(() => openSettings("profiles",{id:p?.id}))));
-    if (statsProfile) {
-      replace(mainBody,connectionStatistics(p),actions);
-      updateStats();
-      return;
-    }
     const focused=document.activeElement;
     const focusedOption=dropdownOpen && focused?.closest(".dropdown");
     const focusedId=focusedOption && focused.querySelector(".dot")?.getAttribute("data-profile-id");
@@ -320,12 +305,11 @@
     const stats = p && running(p) ? node("div",{class:"stats",id:"stats"},
       ["uptime","uptimeValue","send","totalSent","receive","totalReceived","ping","loss"].map(key => {
         const direction = key === "send" ? "up" : key === "receive" ? "receive" : null;
-        const label = key === "loss" ? (isProxy(p) ? "tcpTimeouts" : "rxLoss") :
-          key === "ping" && isProxy(p) ? (state.settings.disableProxyChecks ? "toProxy" : "viaProxy") : key;
+        const label = key === "loss" ? (isProxy(p) ? "tcpTimeouts" : "rxLoss") : key;
         const caption = key === "uptimeValue" ? null : node("span",{text:t(label)});
         const stat = node("div",{class:"stat"},direction ? node("span",{class:"direction"},icon(direction,21)) : null,
           caption,key === "uptime" ? null : node("b",{id:"stat-"+key,text:"—"}));
-        if (key === "ping") help.describe(isProxy(p) ? (label==="viaProxy" ? label : "tcpRTT") : "handshakeRTT",caption,stat);
+        if (key === "ping") help.describe(isProxy(p) ? "tcpRTT" : "handshakeRTT",caption,stat);
         if (key === "loss") help.describe(label,caption,stat);
         return stat;
       })) : null;
@@ -344,8 +328,6 @@
           button("configureService",run(()=>openSettings("service")),"service-link")) : null,
         node("div",{class:"location",text:[p?.error,p?.changed ? t("changed") : ""].filter(Boolean).join(" · ")}),
         stats,
-        stats && isProxy(p) ? node("button",{type:"button",class:"stats-open",on:{click:()=>showStatistics(true)}},
-          t("connectionStats"),icon("next",15)) : null,
         !p ? button("addProfile",run(() => openSettings("profiles",{import:true})),"btn","plus") : null),
       actions);
     if (focused?.matches(".select-trigger")) $(".select-trigger")?.focus({preventScroll:true});
@@ -388,60 +370,6 @@
       node("span",{class:"exit-address",text:info.address,"aria-label":t("externalIP")+" "+info.address}),
       place ? node("span",{class:"exit-place",text:" ("+place+")"}) : null);
   }
-  function connectionStatistics(p) {
-    const row=(id,label,topic) => {
-      const caption=node("span",{text:t(label)});
-      const line=node("div",{class:"stats-row"},caption,node("b",{id:"stat-"+id,text:"—"}));
-      help.describe(topic,caption,line);
-      return line;
-    };
-    return node("section",{class:"main-center connection-stats",id:"stats"},
-      node("div",{class:"stats-heading"},iconButton("back","backToPanel",()=>showStatistics(false),"stats-back"),
-        node("h1",{text:t("connectionStats")})),
-      node("div",{class:"stats-profile"},dot(p),node("span",{class:"profile-name",text:p.name}),
-        " · "+sectionName(p.liveKind || p.kind)+" · ",node("span",{id:"stat-uptimeValue"})),
-      node("h2",{text:t("latency")}),
-      row("ping","toProxy","tcpRTT"),row("viaProxy","viaProxy","viaProxy"),
-      node("div",{class:"stats-server",text:state.settings.disableProxyChecks ? t("checksOff") : t("checkServer")+" · speed.cloudflare.com"}),
-      !state.settings.disableProxyChecks ? node("div",{id:"latency-chart"}) : null,
-      node("h2",{text:t("tcpSession")}),
-      row("tcpTimeouts","tcpTimeouts","tcpTimeouts"),row("tcpProbes","tcpProbes","tcpProbes"),
-      row("loss","retryShare","tcpRetries"),
-      node("div",{class:"stats-note"},icon("info",16),t("retryNote")));
-  }
-  function updateLatencyChart(p,now) {
-    const chart=$("#latency-chart");
-    if (!chart) return;
-    const points=(p.latency || []).filter(v=>v.at>=now-60 && v.at<=now);
-    const valid=points.filter(v=>v.ms>0);
-    if (!valid.length) {
-      chart.textContent=p.state!=="connected" ? statusText(p) :
-        t(points.length ? "checkFailed" : p.latency?.length ? "emptyMinute" : "checkingLatency");
-      return;
-    }
-    const shape=(tag,attrs)=>{
-      const n=document.createElementNS("http://www.w3.org/2000/svg",tag);
-      for (const [key,value] of Object.entries(attrs)) n.setAttribute(key,value);
-      return n;
-    };
-    const svg=shape("svg",{viewBox:"0 0 320 54",preserveAspectRatio:"none",role:"img",
-      "aria-label":t("chartLabel")+" · "+valid.map(v=>v.ms).join(", ")+" "+t("unit.ms")});
-    const peak=Math.max(50,...valid.map(v=>v.ms))*1.15;
-    const maxGap=Math.max(state.settings.panelCheckSeconds,state.settings.statsCheckSeconds)+2;
-    let previous;
-    for (const point of points) {
-      if (!point.ms) {previous=null; continue;}
-      const x=4+312*(point.at-now+60)/60, y=50-46*point.ms/peak;
-      if (previous && point.at-previous.at<=maxGap)
-        svg.append(shape("line",{x1:previous.x,y1:previous.y,x2:x,y2:y,stroke:"currentColor","stroke-width":2}));
-      const dot=shape("circle",{cx:x,cy:y,r:3,fill:"currentColor"});
-      const title=shape("title",{});
-      title.textContent=point.ms+" "+t("unit.ms");
-      dot.append(title); svg.append(dot);
-      previous={x,y,at:point.at};
-    }
-    replace(chart,svg,node("div",{class:"chart-axis"},node("span",{text:t("minuteAgo")}),node("span",{text:t("now")})));
-  }
   function updateStats() {
     const p = selected(), stats = $("#stats");
     updateExternalIP(p);
@@ -456,20 +384,14 @@
       const n=Number(value);
       return (n>0 && n<0.01 ? "<"+number(0.01) : number(n))+"%";
     };
-    const proxy=isProxy(p), now=Math.floor(Date.now()/1000);
-    const sample=canCheck(p) && p.latency?.at(-1);
-    const interval=statsProfile ? state.settings.statsCheckSeconds : state.settings.panelCheckSeconds;
-    const fresh=sample && sample.at>=now-interval-10 && sample.at<=now;
-    const viaProxy=fresh && sample.ms>0 ? number(sample.ms)+" "+t("unit.ms") : "—";
+    const proxy=isProxy(p);
     const tcpTimeouts=p.quality==="tcp" ? number(p.tcpTimeouts ?? 0) : "—";
     const validCount=v => Number.isFinite(v) && v>=0;
     const recent=validCount(p.recentCount) && validCount(p.recentTotal) && p.recentTotal>0
       ? 100*p.recentCount/p.recentTotal : null;
-    const values = statsProfile ? {uptimeValue:duration(p.since),ping,viaProxy,tcpTimeouts,
-      tcpProbes:p.quality==="tcp" ? number(p.tcpProbes ?? 0) : "—",loss:percent(p.lossPercent)} :
-      {uptimeValue:duration(p.since),send:formatRate(p.txRate),receive:formatRate(p.rxRate),totalSent:formatBytes(p.tx),totalReceived:formatBytes(p.rx),
-        ping:proxy && !state.settings.disableProxyChecks ? viaProxy : ping,loss:proxy ? tcpTimeouts : percent(recent)};
-    if (statsProfile) updateLatencyChart(p,now);
+    const values = {uptimeValue:duration(p.since),send:formatRate(p.txRate),receive:formatRate(p.rxRate),
+      totalSent:formatBytes(p.tx),totalReceived:formatBytes(p.rx),
+      ping,loss:proxy ? tcpTimeouts : percent(recent)};
     for (const [key,value] of Object.entries(values)) {
       const n = $("#stat-"+key);
       if (!n) continue;
@@ -478,7 +400,7 @@
         n.parentElement.classList.toggle("moving",(key === "send" ? p.txRate : p.rxRate) > 0);
     }
     // Keep an open tooltip current without rebuilding controls on each poll.
-    const signature=JSON.stringify([language,proxy,Number.isFinite(p.rttMs),p.rttAt,p.lossCount,p.sampleCount,p.lossPercent,proxy && recent,fresh,sample?.at]);
+    const signature=JSON.stringify([language,proxy,Number.isFinite(p.rttMs),p.rttAt,p.lossCount,p.sampleCount,p.lossPercent]);
     if (stats._qualitySignature === signature) return;
     stats._qualitySignature=signature;
     const measured=at=>{
@@ -490,18 +412,14 @@
       }
       return "";
     };
-    if (proxy) help.update("viaProxy",fresh ? (sample.ms ? measured(sample.at) : "\n"+t("checkFailed")) : "");
+    help.update(proxy ? "tcpRTT" : "handshakeRTT",Number.isFinite(p.rttMs) ? measured(p.rttAt) : "");
+    if (proxy) return;
     let lossTitle="";
     if (validCount(p.lossCount) && validCount(p.sampleCount) && p.sampleCount>0) {
       const counts=number(p.lossCount)+" / "+number(p.sampleCount);
-      lossTitle="\n"+t("session")+": "+
-        (proxy ? counts+" "+t("unit.bytes") : percent(p.lossPercent)+" ("+counts+")");
+      lossTitle="\n"+t("session")+": "+percent(p.lossPercent)+" ("+counts+")";
     }
-    if (proxy && recent != null) {
-      lossTitle += "\n"+t("lastMinute")+": "+percent(recent);
-    }
-    help.update(proxy ? "tcpRTT" : "handshakeRTT",Number.isFinite(p.rttMs) ? measured(p.rttAt) : "");
-    help.update(proxy ? "tcpRetries" : "rxLoss",lossTitle);
+    help.update("rxLoss",lossTitle);
   }
 
   const sections = [
@@ -574,9 +492,6 @@
     // Native close and panel commands can arrive while a dialog has focus.
     // Leave its existing decision and keyboard handler in place.
     if (!restore && !$("#overlay").hidden) return false;
-    // Native close and navigation can bypass the change event on a focused number field.
-    const active=document.activeElement;
-    if (active?.type==="number" && active.closest(".proxy-checks")) active.blur();
     if (savingEditor || switchingEditor) return false;
     if ($(".pending-rule")) {
       if (restore) await call("window",{action:"show"});
@@ -1803,7 +1718,7 @@
   function queueSetting(key) {
     settingEdits.add(key);
     clearTimeout(settingsTimer);
-    if (key==="onFailure" || key==="multiConnect" || key==="hideExternalIP" || key==="disableProxyChecks") persistSettings().catch(report);
+    if (key==="onFailure" || key==="multiConnect" || key==="hideExternalIP") persistSettings().catch(report);
     else settingsTimer=setTimeout(() => persistSettings().catch(report),350);
     if (key === "language" || key === "theme") {
       const previousLanguage=language;
@@ -1933,41 +1848,6 @@
   function settingCheck(key,label) {
     return check(label,!!settingsDraft[key],v => changeSetting(key,v),key === "bypassLan" ? "globalBypass" : key);
   }
-  function proxyCheckSettings() {
-    const inputs=[];
-    const seconds=key=>{
-      const input=node("input",{type:"number",min:1,max:3600,step:1,value:settingsDraft[key],disabled:settingsDraft.disableProxyChecks});
-      const commit=()=>{
-        const n=Number(input.value);
-        if (!Number.isInteger(n) || n<1 || n>3600) {
-          input.value=settingsDraft[key];
-          toast(t("intervalRange"));
-          return;
-        }
-        input.value=n;
-        if (settingsDraft[key]!==n) changeSetting(key,n);
-      };
-      input.addEventListener("change",commit);
-      input.addEventListener("keydown",e=>{
-        if(e.key==="Enter") {e.preventDefault(); commit();}
-        if(e.key==="Escape") input.value=settingsDraft[key];
-      });
-      inputs.push(input);
-      return labeledField(key,input,"proxyCheckInterval");
-    };
-    const fields=node("div",{class:"field-grid"},seconds("panelCheckSeconds"),seconds("statsCheckSeconds"));
-    const reset=button("resetIntervals",()=>{
-      inputs[0].value=30; inputs[1].value=5;
-      changeSetting("panelCheckSeconds",30);
-      changeSetting("statsCheckSeconds",5);
-    },"service-link",null,settingsDraft.disableProxyChecks);
-    const enabled=check("proxyChecks",!settingsDraft.disableProxyChecks,value=>{
-      for (const input of inputs) input.disabled=!value;
-      reset.disabled=!value;
-      changeSetting("disableProxyChecks",!value);
-    });
-    return node("div",{class:"proxy-checks"},enabled,node("div",{class:"muted",text:t("checkScope")}),fields,reset);
-  }
   function fold(label,ico,body,open=true) {
     const panel=node("div",{class:"card-body",hidden:!open},body);
     const toggle=node("button",{type:"button",class:"card-head","aria-expanded":String(open),on:{click:() => {
@@ -2028,8 +1908,7 @@
             drawSettings(true);
           },"globalRules")),
         fold("bypass","network",settingCheck("bypassLan","bypass")),
-        fold("failure","shield",settingSelect("onFailure","globalFailure",failureChoices)),
-        fold("connectionStats","globe",proxyCheckSettings()));
+        fold("failure","shield",settingSelect("onFailure","globalFailure",failureChoices)));
     } else if (page === "security") {
       content.append(node("h1",{text:t("security")}),fold("encryption","shield",[
         note("encryptionInfo","warn"),check("encryption",!!settingsDraft.encryption,run(async value => {
@@ -2114,10 +1993,6 @@
   async function refreshOnce() {
       const previousLanguage=language;
       const request=currentWindow === "settings" && page === "logs" ? {logs:true} : {};
-      if (currentWindow==="main" && !document.hidden && canCheck(selected())) {
-        request.id=state.selected;
-        request.mode=statsProfile===state.selected ? "latencyDetails" : "latencyPanel";
-      }
       const full=needsFullState;
       if(state?.revision && !full)request.revision=state.revision;
       if(request.logs && request.revision && state.logRevision)request.logRevision=state.logRevision;
@@ -2206,8 +2081,6 @@
     clearTimeout(releaseTimer);
     if (document.documentElement.inert || activeDialog || $(".pending-rule")) return;
     if (currentWindow==="settings") {
-      const active=document.activeElement;
-      if (active?.type==="number" && active.closest(".proxy-checks")) active.blur();
       await Promise.all([persistSettings(),maintenance.pendingOptions]);
       if (editor && JSON.stringify(editor)!==baseline && !savingEditor) return;
     }
@@ -2268,7 +2141,6 @@
   document.addEventListener("keydown",event => {
     if (document.documentElement.inert || !$("#overlay").hidden) return;
     if (event.key === "Escape" && dropdownOpen) {setDropdown(false); return;}
-    if (event.key === "Escape" && statsProfile) {showStatistics(false); return;}
     if (editor && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "s") {
       event.preventDefault(); saveEditor().catch(report);
     }

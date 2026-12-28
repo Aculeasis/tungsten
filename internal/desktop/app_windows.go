@@ -303,7 +303,7 @@ func (a *Application) snapshotFor(req model.Request) (json.RawMessage, error) {
 	if revision != a.snapshot.st.Revision {
 		revision = ""
 	}
-	if !logs && !req.PanelVisible && req.Mode == "" && (a.snapshot.partial == "" || a.snapshot.partial == revision) && time.Since(a.snapshot.received) < 150*time.Millisecond {
+	if !logs && !req.PanelVisible && (a.snapshot.partial == "" || a.snapshot.partial == revision) && time.Since(a.snapshot.received) < 150*time.Millisecond {
 		return a.snapshot.raw, nil
 	}
 	req.Revision = revision

@@ -57,26 +57,20 @@ func (slot *trackedTCP) freshRTT(info tcpinfo.Info) bool {
 	return info.RTT > 0 && (info.RTT != slot.previous.RTT || info.BytesOut != slot.previous.BytesOut || info.BytesIn != slot.previous.BytesIn)
 }
 
-// All socket counters start at zero when Xray opens the transport. The
-// first sample includes any bytes sent before the first UI refresh.
 type tcpTotals struct {
-	sent, retrans    uint64
-	timeouts, probes uint64
-	mss              int
-	rttMS            float64
-	rttAt            int64
-	measured         bool
+	timeouts uint64
+	mss      int
+	rttMS    float64
+	rttAt    int64
+	measured bool
 }
 
 func (t *tcpTotals) add(slot *trackedTCP, info tcpinfo.Info) {
 	if info.MSS > 0 {
 		t.mss = int(info.MSS)
 	}
-	if delta, ok := tcpinfo.Delta(slot.previous, info); ok {
-		t.sent += delta.BytesOut
-		t.retrans += uint64(delta.BytesRetransmitted)
-		t.timeouts += uint64(delta.TimeoutEpisodes)
-		t.probes += uint64(delta.ProbeEpisodes)
+	if delta, ok := tcpinfo.TimeoutDelta(slot.previous, info); ok {
+		t.timeouts += uint64(delta)
 	}
 	slot.previous = info
 	t.measured = true
@@ -86,16 +80,11 @@ func (t *tcpTotals) result() model.Link {
 	if !t.measured {
 		return model.Link{}
 	}
-	link := model.Link{Quality: "tcp", TCPMSS: t.mss, TCPTimeouts: t.timeouts, TCPProbes: t.probes}
+	link := model.Link{Quality: "tcp", TCPMSS: t.mss, TCPTimeouts: t.timeouts}
 	if t.rttMS > 0 {
 		v := t.rttMS
 		link.RTT = &v
 		link.RTTAt = t.rttAt
-	}
-	if t.sent > 0 {
-		v := min(100.0, 100*float64(t.retrans)/float64(t.sent))
-		link.Loss = &v
-		link.LossCount, link.SampleCount = t.retrans, t.sent
 	}
 	return link
 }
@@ -140,7 +129,7 @@ func (t *tcpTracker) add(c *net.TCPConn) *trackedTCP {
 // A short request can finish before the first periodic sample. Best effort:
 // never queue behind another measurement or change Xray's *net.TCPConn type.
 // The transport may outlive this logical connection (e.g. multiplexing), so
-// keep the slot and advance its cumulative counters without counting twice.
+// keep the slot and advance its timeout counter without counting twice.
 func (flow *tcpFlow) beforeClose() {
 	slot := flow.last.Load()
 	t := flow.tracker
@@ -223,7 +212,7 @@ func (t *tcpTracker) measure() model.Link {
 		t.totals.rttMS = rttSum / float64(count)
 		t.totals.rttAt = time.Now().Unix()
 	}
-	// Keep the most recent measured RTT and the session ratio on idle.
+	// Keep the most recent measured RTT on idle.
 	link := t.totals.result()
 	t.lastSample = time.Now()
 	t.mu.Lock()

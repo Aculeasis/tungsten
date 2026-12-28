@@ -274,7 +274,7 @@ func TestExternalIPRetriesUntilSuccess(t *testing.T) {
 	must(t, m, model.Request{Method: "state", PanelVisible: true})
 	now := m.panelOpened
 	if now.IsZero() {
-		t.Fatal("panel not detected without a latency request")
+		t.Fatal("visible panel not detected")
 	}
 	check := func(provider engine.IPProvider, reply engine.ExternalIPResult) {
 		t.Helper()

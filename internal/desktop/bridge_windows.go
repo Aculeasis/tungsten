@@ -117,9 +117,6 @@ func (w *window) perform(p params, raw json.RawMessage) (json.RawMessage, error)
 			visible, _, _ := isVisible.Call(w.hwnd)
 			minimized, _, _ := isIconic.Call(w.hwnd)
 			req.PanelVisible = visible != 0 && minimized == 0
-			if req.PanelVisible && (p.Mode == "latencyPanel" || p.Mode == "latencyDetails") {
-				req.Mode, req.ID = p.Mode, p.ID
-			}
 		}
 		return a.snapshotFor(req)
 	case "countryFlag":

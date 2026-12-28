@@ -88,41 +88,32 @@ func TestExternalIPProviderDeadline(t *testing.T) {
 // net/http detaches connection setup from the request context. A cancelled
 // check must also release a socket waiting for the server's TLS handshake.
 func TestCanceledCheckClosesPendingTLS(t *testing.T) {
-	for _, check := range []string{"external IP", "latency"} {
-		t.Run(check, func(t *testing.T) {
-			client, peer := net.Pipe()
-			defer client.Close()
-			defer peer.Close()
-			_ = peer.SetDeadline(time.Now().Add(2 * time.Second))
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			s := &Session{ctx: t.Context(),
-				dialHTTPS: func(context.Context, string) (net.Conn, error) { return client, nil },
-				latency:   latencyTransport(func() (net.Conn, error) { return client, nil }),
-			}
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				if check == "external IP" {
-					s.LookupExternalIP(ctx, FreeIPAPI)
-				} else {
-					s.ProbeLatency(ctx)
-				}
-			}()
-			var hello [1]byte
-			if _, err := io.ReadFull(peer, hello[:]); err != nil {
-				t.Fatal("no TLS handshake", err)
-			}
-			cancel()
-			select {
-			case <-done:
-			case <-time.After(2 * time.Second):
-				t.Fatal("check ignored cancellation")
-			}
-			if _, err := io.Copy(io.Discard, peer); err != nil {
-				t.Fatal("TLS connection remained open after cancellation", err)
-			}
-		})
+	client, peer := net.Pipe()
+	defer client.Close()
+	defer peer.Close()
+	_ = peer.SetDeadline(time.Now().Add(2 * time.Second))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s := &Session{ctx: t.Context(),
+		dialHTTPS: func(context.Context, string) (net.Conn, error) { return client, nil },
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.LookupExternalIP(ctx, FreeIPAPI)
+	}()
+	var hello [1]byte
+	if _, err := io.ReadFull(peer, hello[:]); err != nil {
+		t.Fatal("no TLS handshake", err)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("check ignored cancellation")
+	}
+	if _, err := io.Copy(io.Discard, peer); err != nil {
+		t.Fatal("TLS connection remained open after cancellation", err)
 	}
 }
 
@@ -150,12 +141,6 @@ func TestExternalIPThroughSocks(t *testing.T) {
 			return info.Address == "" && info.Failure != ""
 		})
 	}
-}
-
-func TestLatencyThroughSocks(t *testing.T) {
-	testRejectedCheck(t, latencyHost, "AsIs", func(ctx context.Context, s *Session) bool {
-		return s.ProbeLatency(ctx) == 0
-	})
 }
 
 func TestUpdateKeepsDomainThroughSocks(t *testing.T) {

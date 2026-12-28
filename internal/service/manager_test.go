@@ -28,9 +28,8 @@ type dummyEngine struct {
 	closed bool
 }
 
-func (d *dummyEngine) Snapshot() engine.Snapshot                  { return d.snap }
-func (d *dummyEngine) ProbeLatency(context.Context) time.Duration { return 0 }
-func (d *dummyEngine) Close()                                     { d.closed = true }
+func (d *dummyEngine) Snapshot() engine.Snapshot { return d.snap }
+func (d *dummyEngine) Close()                    { d.closed = true }
 func (d *dummyEngine) LookupExternalIP(context.Context, engine.IPProvider) engine.ExternalIPResult {
 	return engine.ExternalIPResult{Failure: "unavailable"}
 }
@@ -340,7 +339,7 @@ func TestCommandsTrustAndBackup(t *testing.T) {
 	zip := must(t, m, model.Request{Method: "exportAll"}).(model.ImportFile)
 	second := testManager(t, t.TempDir(), true)
 	local := second.data.Settings
-	local.DisableProxyChecks, local.PanelCheckSeconds, local.StatsCheckSeconds = true, 120, 15
+	local.HideExternalIP = true
 	must(t, second, model.Request{Method: "settings", Settings: local})
 	batch := model.Request{Method: "import", Files: []model.ImportFile{zip}}
 	if c, ok := must(t, second, batch).(model.Conflict); !ok || !c.Settings {
@@ -355,8 +354,8 @@ func TestCommandsTrustAndBackup(t *testing.T) {
 	if !result.Restored || len(result.IDs) != 2 || len(second.data.Approvals) > 0 || second.data.Settings.Encryption {
 		t.Fatal("backup or trust import", result.Messages)
 	}
-	if got := second.data.Settings; !got.DisableProxyChecks || got.PanelCheckSeconds != 120 || got.StatsCheckSeconds != 15 {
-		t.Fatal("backup replaced local proxy check settings")
+	if !second.data.Settings.HideExternalIP {
+		t.Fatal("backup replaced local external IP preference")
 	}
 	if _, e = second.Call(model.Request{Method: "start", ID: result.IDs[0]}, false); e == nil {
 		t.Fatal("offline start")

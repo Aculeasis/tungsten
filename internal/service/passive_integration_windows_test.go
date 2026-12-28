@@ -168,19 +168,11 @@ outbounds:
 	if accepted.Load() != int32(len(ids)) {
 		t.Fatal("expected one TCP connection per application")
 	}
-	// All profiles use the same no-auth IPv4 SOCKS5 handshake. Its byte
-	// count is constant, while payload sizes are distinct.
-	var overhead uint64
 	for i, p := range full.Profiles {
 		n := uint64(89 * (i + 1))
 		if p.ID != ids[i] || !p.Active || p.State != "connected" || p.Tx != n || p.Rx != n ||
-			p.Quality != "tcp" || p.Loss == nil || p.SampleCount < n || p.RecentTotal != p.SampleCount {
+			p.Quality != "tcp" || p.TCPMSS <= 0 || p.Loss != nil {
 			t.Fatalf("profile %d: incorrect telemetry for a shared endpoint", i)
-		}
-		if i == 0 {
-			overhead = p.SampleCount - n
-		} else if p.SampleCount-n != overhead {
-			t.Fatalf("profile %d: transport counters attributed to the wrong profile", i)
 		}
 	}
 	m.tick(now.Add(time.Second))
@@ -191,7 +183,7 @@ outbounds:
 	}
 	for i, p := range idle.Updates {
 		old := full.Profiles[i]
-		if p.ID != old.ID || p.TxRate != 0 || p.RxRate != 0 || p.Loss == nil || p.SampleCount < old.SampleCount {
+		if p.ID != old.ID || p.TxRate != 0 || p.RxRate != 0 || p.Quality != "tcp" || p.TCPMSS != old.TCPMSS || p.TCPTimeouts < old.TCPTimeouts {
 			t.Fatal("idle must preserve cumulative observations")
 		}
 	}
@@ -203,10 +195,10 @@ outbounds:
 	}
 	for i, p := range stopped.Profiles {
 		if i == 2 {
-			if p.Active || p.Loss != nil || p.RTT != nil || p.SampleCount != 0 {
+			if p.Active || p.Quality != "" || p.RTT != nil || p.TCPMSS != 0 {
 				t.Fatal("stale telemetry after stop")
 			}
-		} else if !p.Active || p.Loss == nil || route(i).Profile != ids[i] {
+		} else if !p.Active || p.Quality != "tcp" || route(i).Profile != ids[i] {
 			t.Fatal("stopping one profile affected another")
 		}
 	}

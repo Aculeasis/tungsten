@@ -462,12 +462,12 @@ func TestCacheAndLocalSeparation(t *testing.T) {
 	}
 }
 
-func TestHiddenWindowAndPreferencesCannotRequestLatency(t *testing.T) {
+func TestHiddenWindowAndPreferencesDoNotReportVisiblePanel(t *testing.T) {
 	calls := 0
 	app := &Application{done: make(chan struct{}), cfg: Config{Call: ipc.Local(func(r model.Request, _ bool) (any, error) {
 		calls++
 		if r.Method != "state" || r.ID != "" || r.Mode != "" || r.PanelVisible {
-			t.Fatal("background poll reported a visible panel or requested a proxy check")
+			t.Fatal("background poll reported a visible panel")
 		}
 		return model.State{Online: true, Revision: "base"}, nil
 	})}}
@@ -475,7 +475,7 @@ func TestHiddenWindowAndPreferencesCannotRequestLatency(t *testing.T) {
 	for _, kind := range []string{"main", "settings"} {
 		app.changed()
 		w := window{app: app, kind: kind}
-		_, err := w.perform(params{Request: model.Request{Method: "state", ID: "one", Mode: "latencyDetails", PanelVisible: true}}, nil)
+		_, err := w.perform(params{Request: model.Request{Method: "state", PanelVisible: true}}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -118,7 +118,7 @@ function harness(mode,kind="awg",preferences={},systemLanguage="ru") {
   doc.querySelector("#overlay").hidden=true;
   const settings={language:"ru",theme:"dark",startup:"off",autoProfiles:[],closeToTray:true,confirmExit:true,
     confirmDisconnect:false,confirmDelete:false,confirmReconnect:false,notifications:true,global:false,
-    rules:{apps:[],excludeApps:[],nets:["0.0.0.0/0","::/0"],excludeNets:[]},logLevel:"info",logLimit:1000,onFailure:"direct",panelCheckSeconds:30,statsCheckSeconds:5,...preferences};
+    rules:{apps:[],excludeApps:[],nets:["0.0.0.0/0","::/0"],excludeNets:[]},logLevel:"info",logLimit:1000,onFailure:"direct",...preferences};
   const state={online:true,version:"0.1",selected:"one",settings,logs:[],profiles:[
     {id:"one",name:"Example",kind,state:"off",endpoint:"192.0.2.1:51820",local:true,split:true}
   ]};
@@ -945,10 +945,6 @@ test("only captions for documented topics trigger help in either language",async
           savedEndpoint:"192.0.2.2:443",tunnelMtu:1400,tcpMss:1448,udpPayload:1462});
         h.intervals[0](); await h.settle();
         checkHelp(h);
-        if (mode==="main" && kind==="socks5") {
-          h.doc.querySelector(".stats-open").click();
-          checkHelp(h);
-        }
         if (mode==="settings") {
           h.window.wtEvent("open",{section:"profiles",create:true}); await h.settle();
           checkHelp(h);
@@ -1175,7 +1171,7 @@ test("an editor read finishing after navigation leaves the new page open",async 
   h.byText("Edit").click(); await h.settle();
   h.byText("Network").click(); await h.settle();
   release(structuredClone(h.profile)); await h.settle();
-  assert.ok(h.doc.querySelector(".proxy-checks"));
+  assert.ok(h.byText("Global rules"));
   assert.ok(!h.doc.querySelector("#editor-save"));
 });
 
@@ -1328,7 +1324,7 @@ test("a late profile read cannot replace or stall the latest gear selection",asy
   assert.match(h.doc.querySelector("#profile-details").textContent,/1333/);
 });
 
-test("quality metrics distinguish zero, missing and TCP retries",async () => {
+test("quality metrics distinguish zero, missing and TCP timeouts",async () => {
   const h=harness("main"); await h.settle();
   Object.assign(h.state.profiles[0],{state:"connected",active:true,quality:"handshake",rttMs:57.25,lossPercent:0,recentCount:0,recentTotal:500});
   h.intervals[0](); await h.settle();
@@ -1342,99 +1338,32 @@ test("quality metrics distinguish zero, missing and TCP retries",async () => {
   assert.equal(h.doc.querySelector("#stat-loss").textContent,"—");
   assert.equal(h.doc.querySelector("#stat-ping").textContent,"—");
   assert.match(h.doc.querySelector("#stats").textContent,/Таймауты TCP/);
-  h.doc.querySelector(".stats-open").click();
-  assert.equal(h.doc.querySelector("#stat-tcpProbes").textContent,"—");
-  assert.equal(h.doc.querySelector("#stat-loss").textContent,"—");
 });
 
-test("proxy checks follow the visible view, selection and privacy setting",async () => {
+test("proxy Ping displays passive TCP samples on the main panel",async () => {
   for (const kind of ["socks5","xray"]) {
     const h=harness("main",kind,{language:"en"}); await h.settle();
-    const p=h.state.profiles[0], now=Math.floor(Date.now()/1000);
+    const p=h.state.profiles[0];
     const tick=async()=>{h.intervals[0](); await h.settle();};
-    const checks=()=>h.calls.filter(([m,r])=>m==="state" && r.mode).map(([,r])=>[r.id,r.mode]);
     Object.assign(p,{state:"ready",active:true});
     await tick(); await tick();
-    assert.equal(checks().length,0);
-    Object.assign(p,{state:"connected",quality:"tcp",rttMs:0.6,lossPercent:29.9,tcpProbes:4,
-      latency:[{at:now-80,ms:90},{at:now-30,ms:80},{at:now-20,ms:0},{at:now-10,ms:84}]});
-    await tick(); await tick();
-    assert.deepEqual(checks(),[["one","latencyPanel"]]);
-    assert.equal(h.doc.querySelector("#stat-ping").textContent,"84 ms");
-    assert.equal(h.doc.querySelector("#stat-loss").textContent,"0");
-    assert.doesNotMatch(h.doc.querySelector("#stats").textContent,/29\.9%/);
-    h.doc.querySelector(".stats-open").click();
+    assert.equal(h.doc.querySelector("#stat-ping").textContent,"—");
+    Object.assign(p,{state:"connected",quality:"tcp",rttMs:58.83,tcpTimeouts:4});
     await tick();
-    assert.deepEqual(checks().at(-1),["one","latencyDetails"]);
-    assert.equal(h.doc.querySelector("#stat-tcpProbes").textContent,"4");
-    assert.equal(h.doc.querySelector("#stat-ping").textContent,"<1 ms");
-    assert.equal(h.doc.querySelector("#stat-loss").textContent,"29.9%");
-    assert.equal(h.doc.querySelector("#latency-chart").querySelectorAll("circle").length,2);
-    assert.equal(h.doc.querySelector("#latency-chart").querySelectorAll("line").length,0);
-    h.doc.hidden=true;
-    await tick(); h.window.wtEvent("state"); await h.settle();
-    assert.equal(checks().length,2);
-    h.doc.hidden=false;
-    p.latency.push({at:now,ms:0});
+    const ping=h.doc.querySelector("#stat-ping");
+    assert.match(ping.parentElement.textContent,/Ping/);
+    assert.equal(ping.textContent,"58.83 ms");
+    assert.match(statHelp(ping),/Windows/);
+    assert.equal(h.doc.querySelector("#stat-loss").textContent,"4");
+    p.rttMs=0.6;
     await tick();
-    assert.equal(h.doc.querySelector("#stat-viaProxy").textContent,"—");
-    h.doc.documentElement.dispatch("keydown",{key:"Escape"});
-    assert.equal(h.doc.activeElement,h.doc.querySelector(".stats-open"));
-    h.state.settings.disableProxyChecks=true;
-    await tick(); await tick();
-    assert.equal(checks().length,4);
-    assert.equal(h.doc.querySelector("#stat-ping").textContent,"<1 ms");
-    assert.match(h.doc.querySelector("#stats").textContent,/To proxy/);
-    h.doc.querySelector(".stats-open").click();
-    assert.equal(h.doc.querySelector("#latency-chart"),null);
-    assert.match(h.doc.querySelector("#stats").textContent,/Checks disabled/);
+    assert.equal(ping.textContent,"<1 ms");
+    assert.ok(!h.calls.some(([m,r])=>m==="state" && (r.mode || r.id)));
     Object.assign(p,{active:false,state:"off"});
     await tick();
     assert.equal(h.doc.querySelector("#stats"),null);
     assert.ok(h.doc.querySelector(".power"));
   }
-  const h=harness("settings","socks5");
-  Object.assign(h.state.profiles[0],{active:true,state:"connected"});
-  await h.settle(); h.intervals[0](); await h.settle();
-  assert.ok(!h.calls.some(([m,r])=>m==="state" && r.mode));
-});
-
-test("long intervals keep the latest reading outside the one-minute chart",async () => {
-  const h=harness("main","socks5",{language:"en",panelCheckSeconds:120,statsCheckSeconds:90});
-  await h.settle();
-  const p=h.state.profiles[0], now=Math.floor(Date.now()/1000);
-  Object.assign(p,{state:"connected",active:true,quality:"tcp",latency:[{at:now-80,ms:72}]});
-  h.intervals[0](); await h.settle();
-  assert.equal(h.doc.querySelector("#stat-ping").textContent,"72 ms");
-  h.doc.querySelector(".stats-open").click();
-  assert.equal(h.doc.querySelector("#stat-viaProxy").textContent,"72 ms");
-  assert.equal(h.doc.querySelector("#latency-chart").textContent,"No measurements in the last minute");
-  h.state.settings.statsCheckSeconds=5;
-  h.intervals[0](); await h.settle();
-  assert.equal(h.doc.querySelector("#stat-viaProxy").textContent,"—");
-});
-
-test("global proxy intervals validate, persist, disable and reset together",async () => {
-  const h=harness("settings","socks5",{language:"en"}); await h.settle();
-  h.window.wtEvent("open",{section:"network"}); await h.settle();
-  const box=h.doc.querySelector(".proxy-checks");
-  const [toggle,panel,details]=box.querySelectorAll("input");
-  assert.ok(toggle.checked);
-  assert.deepEqual([panel.value,details.value],[30,5]);
-  for(const v of ["","0","2.5","3601","-1"]) {
-    panel.value=v; panel.dispatch("change");
-    assert.equal(panel.value,30);
-  }
-  panel.value="120"; panel.dispatch("change");
-  details.value="8"; details.dispatch("keydown",{key:"Enter"});
-  toggle.checked=false; toggle.dispatch("change"); await h.settle();
-  assert.ok(panel.disabled && details.disabled && h.state.settings.disableProxyChecks);
-  assert.deepEqual([h.state.settings.panelCheckSeconds,h.state.settings.statsCheckSeconds],[120,8]);
-  toggle.checked=true; toggle.dispatch("change"); await h.settle();
-  assert.ok(!panel.disabled && !details.disabled && !h.state.settings.disableProxyChecks);
-  box.querySelector("button").click();
-  await h.window.wtConfirmClose();
-  assert.deepEqual([h.state.settings.panelCheckSeconds,h.state.settings.statsCheckSeconds],[30,5]);
 });
 
 test("an active errored session can be stopped",async () => {
@@ -1812,7 +1741,7 @@ test("navigation during a dropped file read keeps the new page and still reports
   h.window.wt=(method,params)=>method==="importDrop" ? {ids:["two"],messages:[],restored:true} : original(method,params);
   h.doc.querySelector(".drop-zone").dispatch("drop",{dataTransfer:{files:[file]}});
   h.byText("Network").click(); await h.settle();
-  const controls=h.doc.querySelector(".proxy-checks");
+  const controls=h.byText("Global rules");
   h.state.profiles.push({...h.state.profiles[0],id:"two",name:"Restored"});
   release(new Uint8Array([0])); await h.settle();
   assert.ok(controls && controls.isConnected);
@@ -2326,7 +2255,6 @@ test("quality tooltips show only observed data and preserve idle values in both 
     assert.match(statHelp(ping),language==="ru" ? /Измерено: \d\d:\d\d:\d\d/ : /Measured: \d\d:\d\d:\d\d/);
     assert.match(statHelp(loss),language==="ru" ? /За сеанс: 0,12% \(240 \/ 200\s000\)/ : /Session: 0\.12% \(240 \/ 200,000\)/);
     assert.match(statHelp(loss),language==="ru" ? /последние 10 минут/ : /last 10 minutes/);
-    assert.doesNotMatch(statHelp(loss),/За последнюю минуту:|Last minute:/);
     const title=statHelp(loss);
     delete p.recentTotal;
     p.recentCount=0;
@@ -2336,10 +2264,9 @@ test("quality tooltips show only observed data and preserve idle values in both 
     assert.equal(statHelp(loss),title);
     Object.assign(p,{kind:"socks5",quality:"tcp",rttAt:0,lossPercent:0,lossCount:0,sampleCount:0,recentTotal:0});
     h.intervals[0](); await h.settle();
-    h.doc.querySelector(".stats-open").click();
     const next=h.doc.querySelector("#stat-loss");
-    assert.equal(next.textContent,"0%");
-    assert.doesNotMatch(statHelp(next),/Session:|За сеанс:|Last minute:|За последнюю минуту:/);
+    assert.equal(next.textContent,"0");
+    assert.doesNotMatch(statHelp(next),/Session:|За сеанс:/);
     assert.doesNotMatch(statHelp(h.doc.querySelector("#stat-ping")),/Measured:|Измерено:/);
   }
 });
@@ -2481,21 +2408,17 @@ test("script permission can be cancelled and revoked only with the service onlin
   }
 });
 
-test("idle quality retains the last RTT and session totals without inventing a recent sample",async () => {
+test("idle proxy Ping retains its last measurement time until cleared",async () => {
   const h=harness("main","xray"); await h.settle();
   const p=h.state.profiles[0];
   Object.assign(p,{state:"connected",active:true,quality:"tcp",rttMs:12.4,rttAt:1700000000,
-    lossPercent:1,lossCount:100,sampleCount:10000,recentCount:10,recentTotal:1000});
+    tcpTimeouts:2});
   h.intervals[0](); await h.settle();
-  h.doc.querySelector(".stats-open").click();
-  const ping=h.doc.querySelector("#stat-ping"), loss=h.doc.querySelector("#stat-loss");
+  const ping=h.doc.querySelector("#stat-ping");
   assert.match(statHelp(ping),/Измерено:/);
-  assert.match(statHelp(loss),/За последнюю минуту: 1%/);
-  delete p.recentTotal; p.recentCount=0;
   h.intervals[0](); await h.settle();
+  assert.equal(ping.textContent,"12,4 мс");
   assert.match(statHelp(ping),/Измерено:/);
-  assert.match(statHelp(loss),/За сеанс:/);
-  assert.doesNotMatch(statHelp(loss),/За последнюю минуту:/);
   delete p.rttMs;
   h.intervals[0](); await h.settle();
   assert.equal(ping.textContent,"—");
@@ -2509,7 +2432,7 @@ test("full snapshots and live updates keep selected and live transport metrics s
   h.state.profiles=[{id:"one",name:"One",kind:"awg",liveKind:"awg",state:"connected",active:true,
     quality:"handshake",rttMs:20,rttAt:1700000000,lossPercent:2,lossCount:2,sampleCount:100},
     {id:"two",name:"Two",kind:"xray",liveKind:"xray",state:"ready",active:true,
-      quality:"tcp",rttMs:45,rttAt:1700000100,lossPercent:1,lossCount:1,sampleCount:100}];
+      quality:"tcp",rttMs:45,rttAt:1700000100,tcpTimeouts:1}];
   h.window.wt=async (method,params) => {
     const full=await original(method,params);
     if (method==="state" && params.revision===h.state.revision)
@@ -2522,15 +2445,14 @@ test("full snapshots and live updates keep selected and live transport metrics s
   h.state.profiles[0].rttMs=21; h.intervals[0](); await h.settle();
   assert.equal(h.doc.querySelector("#stat-ping"),ping);
   h.state.selected="two"; h.state.revision="r2"; h.intervals[0](); await h.settle();
-  assert.equal(h.doc.querySelector("#stat-ping").textContent,"—");
-  assert.match(h.doc.querySelector("#stat-ping").parentElement.textContent,/Через прокси/);
+  assert.equal(h.doc.querySelector("#stat-ping").textContent,"45 мс");
+  assert.match(h.doc.querySelector("#stat-ping").parentElement.textContent,/Ping/);
   assert.match(statHelp(h.doc.querySelector("#stat-loss")),/TCP/);
   // Saved kind changes while the old transport remains active.
   Object.assign(h.state.profiles[1],{kind:"awg",liveKind:"xray",changed:true});
   h.state.revision="r3"; h.intervals[0](); await h.settle();
   assert.match(h.doc.querySelector("#stats").textContent,/Таймауты TCP/);
   assert.match(h.doc.querySelector(".location").textContent,/переподключения/);
-  h.doc.querySelector(".stats-open").click();
   assert.match(h.doc.querySelector("#stat-ping").textContent,/45/);
   Object.assign(h.state.profiles[1],{liveKind:"awg",quality:"handshake",rttMs:null,rttAt:0,
     lossPercent:null,lossCount:0,sampleCount:0,changed:false});

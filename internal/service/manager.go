@@ -23,7 +23,6 @@ type runtime interface {
 	Dial(context.Context, string, string) (net.Conn, error)
 	DialUpdate(context.Context, string) (net.Conn, error)
 	LookupExternalIP(context.Context, engine.IPProvider) engine.ExternalIPResult
-	ProbeLatency(context.Context) time.Duration
 	Snapshot() engine.Snapshot
 	Close()
 }
@@ -48,7 +47,6 @@ type active struct {
 	next        time.Time
 	attempts    int
 	history     qualityWindow
-	probe       latencyProbe
 	upFired     bool
 	stopUp      func()
 	global      bool
@@ -240,11 +238,6 @@ func (m *Manager) publish() {
 		if a != nil {
 			if m.data.Settings.HideExternalIP || a.state.State != "connected" {
 				a.clearExternalIP()
-			}
-			if m.data.Settings.DisableProxyChecks || a.state.State != "connected" {
-				a.clearLatency()
-			} else if p.ID != m.data.Selected {
-				a.probe.stop()
 			}
 			item = a.sum
 			item.Link = a.state.Link

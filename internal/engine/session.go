@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -29,7 +28,6 @@ type Session struct {
 	wg        bool
 	dial      func(context.Context, string, string) (net.Conn, error)
 	dialHTTPS func(context.Context, string) (net.Conn, error)
-	latency   *http.Transport
 	shutdown  func()
 	once      sync.Once
 	mu        sync.RWMutex

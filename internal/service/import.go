@@ -209,9 +209,6 @@ func restoreSettings(d *storage.Data, s model.Settings, ids map[string]string) e
 	s.Startup = "off"
 	s.Launch = d.Settings.Launch
 	s.HideExternalIP = d.Settings.HideExternalIP
-	s.DisableProxyChecks = d.Settings.DisableProxyChecks
-	s.PanelCheckSeconds = d.Settings.PanelCheckSeconds
-	s.StatsCheckSeconds = d.Settings.StatsCheckSeconds
 	s.MultiConnect = d.Settings.MultiConnect
 	s.ConnectOnLaunch = false
 	mapped := make([]string, len(s.AutoProfiles))

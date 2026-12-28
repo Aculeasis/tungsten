@@ -7,32 +7,29 @@ func Languages() []string { return []string{"en", "ru"} }
 
 // Settings are machine-local. The export path excludes local security decisions.
 type Settings struct {
-	Language           string   `json:"language"`
-	Theme              string   `json:"theme"`
-	Startup            string   `json:"startup"`
-	AutoProfiles       []string `json:"autoProfiles"`
-	Launch             bool     `json:"launch"`
-	Minimized          bool     `json:"minimized"`
-	ConnectOnLaunch    bool     `json:"connectOnLaunch"`
-	MultiConnect       bool     `json:"multiConnect"`
-	CloseToTray        bool     `json:"closeToTray"`
-	ConfirmExit        bool     `json:"confirmExit"`
-	DisconnectOnExit   bool     `json:"disconnectOnExit"`
-	ConfirmDisconnect  bool     `json:"confirmDisconnect"`
-	ConfirmReconnect   bool     `json:"confirmReconnect"`
-	ConfirmDelete      bool     `json:"confirmDelete"`
-	Notifications      bool     `json:"notifications"`
-	HideExternalIP     bool     `json:"hideExternalIP"`
-	DisableProxyChecks bool     `json:"disableProxyChecks"`
-	PanelCheckSeconds  int      `json:"panelCheckSeconds"`
-	StatsCheckSeconds  int      `json:"statsCheckSeconds"`
-	Encryption         bool     `json:"encryption"`
-	BypassLAN          bool     `json:"bypassLan"`
-	OnFailure          string   `json:"onFailure"`
-	Global             bool     `json:"global"`
-	Rules              Rules    `json:"rules"`
-	LogLevel           string   `json:"logLevel"`
-	LogLimit           int      `json:"logLimit"`
+	Language          string   `json:"language"`
+	Theme             string   `json:"theme"`
+	Startup           string   `json:"startup"`
+	AutoProfiles      []string `json:"autoProfiles"`
+	Launch            bool     `json:"launch"`
+	Minimized         bool     `json:"minimized"`
+	ConnectOnLaunch   bool     `json:"connectOnLaunch"`
+	MultiConnect      bool     `json:"multiConnect"`
+	CloseToTray       bool     `json:"closeToTray"`
+	ConfirmExit       bool     `json:"confirmExit"`
+	DisconnectOnExit  bool     `json:"disconnectOnExit"`
+	ConfirmDisconnect bool     `json:"confirmDisconnect"`
+	ConfirmReconnect  bool     `json:"confirmReconnect"`
+	ConfirmDelete     bool     `json:"confirmDelete"`
+	Notifications     bool     `json:"notifications"`
+	HideExternalIP    bool     `json:"hideExternalIP"`
+	Encryption        bool     `json:"encryption"`
+	BypassLAN         bool     `json:"bypassLan"`
+	OnFailure         string   `json:"onFailure"`
+	Global            bool     `json:"global"`
+	Rules             Rules    `json:"rules"`
+	LogLevel          string   `json:"logLevel"`
+	LogLimit          int      `json:"logLimit"`
 }
 
 func DefaultSettings() Settings {
@@ -40,7 +37,7 @@ func DefaultSettings() Settings {
 		Language: "auto", Theme: "dark", Startup: "off", AutoProfiles: []string{},
 		CloseToTray: true, ConfirmExit: true, ConfirmDelete: true, ConfirmDisconnect: true,
 		ConfirmReconnect: true, Notifications: true, LogLevel: "info", LogLimit: 1000,
-		OnFailure: "direct", Rules: DefaultRules(), PanelCheckSeconds: 30, StatsCheckSeconds: 5,
+		OnFailure: "direct", Rules: DefaultRules(),
 	}
 }
 
@@ -66,8 +63,6 @@ func ValidProfileList(ids []string) bool {
 // rules and profile references are checked separately against the current data.
 func (s Settings) Valid() bool {
 	return ValidFailure(s.OnFailure) && ValidProfileList(s.AutoProfiles) &&
-		s.PanelCheckSeconds >= 1 && s.PanelCheckSeconds <= 3600 &&
-		s.StatsCheckSeconds >= 1 && s.StatsCheckSeconds <= 3600 &&
 		(s.Language == "auto" || slices.Contains(Languages(), s.Language)) &&
 		slices.Contains([]string{"system", "dark", "light"}, s.Theme) &&
 		slices.Contains([]string{"off", "selected", "restore"}, s.Startup) &&
@@ -85,7 +80,7 @@ const MaxArchiveBytes = 16 << 20
 const MaxProfilesPerImport = 1000
 
 // Link is a passive measurement, not a connectivity check. A missing
-// sample is different from zero retransmits or zero estimated loss.
+// sample is different from zero TCP timeouts or zero estimated loss.
 type Link struct {
 	TunnelMTU  int      `json:"tunnelMtu,omitempty"`
 	TCPMSS     int      `json:"tcpMss,omitempty"`
@@ -94,20 +89,12 @@ type Link struct {
 	RTT        *float64 `json:"rttMs,omitempty"`
 	RTTAt      int64    `json:"rttAt,omitempty"`
 	Loss       *float64 `json:"lossPercent,omitempty"`
-	// Units are inbound packets for WG and outbound bytes for TCP.
+	// Loss counters refer to inbound WireGuard packets.
 	LossCount   uint64 `json:"lossCount"`
 	SampleCount uint64 `json:"sampleCount,omitempty"`
 	RecentCount uint64 `json:"recentCount"`
 	RecentTotal uint64 `json:"recentTotal,omitempty"`
 	TCPTimeouts uint64 `json:"tcpTimeouts,omitempty"`
-	TCPProbes   uint64 `json:"tcpProbes,omitempty"`
-}
-
-// LatencySample records an HTTPS check through the proxy. A zero duration
-// denotes a failed check, not a zero-latency response.
-type LatencySample struct {
-	At int64 `json:"at"`
-	MS int64 `json:"ms"`
 }
 
 // ExternalIP is ephemeral. An empty address means the lookup failed.
@@ -120,29 +107,28 @@ type ExternalIP struct {
 // Summary intentionally omits the source document, scripts and passwords.
 type Summary struct {
 	Link
-	ID            string          `json:"id"`
-	Name          string          `json:"name"`
-	Kind          string          `json:"kind"`
-	Endpoint      string          `json:"endpoint"`
-	ExternalIP    *ExternalIP     `json:"externalIP,omitempty"`
-	Latency       []LatencySample `json:"latency,omitempty"`
-	SavedEndpoint *string         `json:"savedEndpoint,omitempty"`
-	State         string          `json:"state"`
-	Active        bool            `json:"active"`
-	Error         string          `json:"error,omitempty"`
-	Problem       *UserError      `json:"problem,omitempty"`
-	Since         int64           `json:"since"`
-	Tx            uint64          `json:"tx"`
-	Rx            uint64          `json:"rx"`
-	TxRate        uint64          `json:"txRate"`
-	RxRate        uint64          `json:"rxRate"`
-	Local         bool            `json:"local"`
-	Global        bool            `json:"global"`
-	LiveKind      string          `json:"liveKind,omitempty"`
-	Split         bool            `json:"split"`
-	Approved      bool            `json:"approved"`
-	HasScripts    bool            `json:"hasScripts"`
-	Changed       bool            `json:"changed"`
+	ID            string      `json:"id"`
+	Name          string      `json:"name"`
+	Kind          string      `json:"kind"`
+	Endpoint      string      `json:"endpoint"`
+	ExternalIP    *ExternalIP `json:"externalIP,omitempty"`
+	SavedEndpoint *string     `json:"savedEndpoint,omitempty"`
+	State         string      `json:"state"`
+	Active        bool        `json:"active"`
+	Error         string      `json:"error,omitempty"`
+	Problem       *UserError  `json:"problem,omitempty"`
+	Since         int64       `json:"since"`
+	Tx            uint64      `json:"tx"`
+	Rx            uint64      `json:"rx"`
+	TxRate        uint64      `json:"txRate"`
+	RxRate        uint64      `json:"rxRate"`
+	Local         bool        `json:"local"`
+	Global        bool        `json:"global"`
+	LiveKind      string      `json:"liveKind,omitempty"`
+	Split         bool        `json:"split"`
+	Approved      bool        `json:"approved"`
+	HasScripts    bool        `json:"hasScripts"`
+	Changed       bool        `json:"changed"`
 }
 
 type Entry struct {

@@ -146,9 +146,9 @@ func (c *checker) inspect(w *window) {
    const derived=await window.wt("derive",{privateKey:gen.privateKey});
    const profile=await window.wt("read",{id:"home"});
    let ok=!!attempts&&!!b&&derived.publicKey===gen.publicKey&&profile.name==="Дом";
+   const helpFor=value=>document.getElementById(value.parentElement.getAttribute("aria-describedby")).textContent;
    if(stage===0&&r.selected==="home"){
      const active=!!r.profiles[0].recentTotal;
-     const helpFor=value=>document.getElementById(value.parentElement.getAttribute("aria-describedby")).textContent;
      const expectedLoss=active?"0,4%%":"—";
      while(document.querySelector('#stat-loss')?.textContent!==expectedLoss && --attempts>0)await new Promise(r=>setTimeout(r,25));
      const ping=document.querySelector('#stat-ping'), loss=document.querySelector('#stat-loss');
@@ -166,17 +166,11 @@ func (c *checker) inspect(w *window) {
        &&document.querySelector(".status")?.textContent===(ready?"Готов":"Подключено");
      while(!displayed()&&--attempts>0)await new Promise(r=>setTimeout(r,25));
      const ping=document.querySelector("#stat-ping"), loss=document.querySelector("#stat-loss");
-     ok=ok&&attempts>0&&ping?.parentElement.textContent.includes("Через прокси")
+     ok=ok&&attempts>0&&ping?.parentElement.textContent.includes("Ping")
        &&loss?.parentElement.textContent.includes("Таймауты TCP")
-       &&ping.textContent===(measured?"84 мс":"—")&&loss.textContent===(measured?"0":"—")
+       &&ping.textContent===(measured?"42 мс":"—")&&loss.textContent===(measured?"0":"—")
        &&document.querySelector(".power").classList.contains("pending")===ready;
-     if(measured) {
-       document.querySelector(".stats-open").click();
-       ok=ok&&document.querySelector("#stat-ping").textContent==="42 мс"
-         &&document.querySelector("#stat-loss").textContent==="0,25%%"
-         &&document.querySelector("#stat-tcpProbes").textContent==="3";
-       document.querySelector(".stats-back").click();
-     }
+     if(measured) ok=ok&&helpFor(ping).includes("Измерено");
    }
    if(window.wtWindow==="settings"){
      ok=ok&&document.querySelectorAll("#wt-edges > div").length===8;
@@ -359,10 +353,8 @@ PersistentKeepalive = 25
 						p = &s.Profiles[1]
 						p.State = "connected"
 						p.Tx, p.Rx, p.TxRate, p.RxRate = 200000, 1048576, 0, 32000
-						tcpRTT, retries := 42.0, 0.25
-						p.Link = model.Link{Quality: "tcp", RTT: &tcpRTT, RTTAt: time.Now().Unix(), Loss: &retries,
-							LossCount: 512, SampleCount: 204800, RecentCount: 512, RecentTotal: 204800, TCPProbes: 3}
-						p.Latency = []model.LatencySample{{At: time.Now().Unix(), MS: 84}}
+						tcpRTT := 42.0
+						p.Link = model.Link{Quality: "tcp", RTT: &tcpRTT, RTTAt: time.Now().Unix()}
 					}
 					if mode == 4 {
 						s.Selected = "work"

@@ -71,8 +71,6 @@ func sample(conn net.Conn) (Info, error) {
 		State: data.State, MSS: data.MSS, ConnectionTime: time.Duration(data.ConnectionTimeMs) * time.Millisecond,
 		RTT:      time.Duration(data.RTTUs) * time.Microsecond,
 		BytesOut: data.BytesOut, BytesIn: data.BytesIn,
-		BytesRetransmitted: data.BytesRetrans,
-		TimeoutEpisodes:    data.TimeoutEpisodes, SynRetransmits: data.SynRetrans,
-		ProbeEpisodes: data.PtoEpisodes,
+		TimeoutEpisodes: data.TimeoutEpisodes,
 	}, nil
 }

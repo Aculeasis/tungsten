@@ -29,22 +29,18 @@ func (w *qualityWindow) update(now time.Time, link *model.Link) {
 	if w.first.IsZero() {
 		w.first = now
 	}
-	window := packetLossWindow
-	if link.Quality == "tcp" {
-		window = time.Minute
-	}
-	samples := w.samples[:window/time.Second+1]
+	samples := w.samples[:]
 	cur := qualityPoint{at: now, lost: link.LossCount, total: link.SampleCount}
 	samples[w.next] = cur
 	w.next = (w.next + 1) % len(samples)
 	base := qualityPoint{}
-	if now.Sub(w.first) >= window {
+	if now.Sub(w.first) >= packetLossWindow {
 		// Ignore samples before the window after a long pause.
 		// Allow half a tick of scheduling jitter at the boundary.
 		base = cur
 		for i := range samples {
 			p := samples[i]
-			if p.at.Before(base.at) && now.Sub(p.at) <= window+500*time.Millisecond {
+			if p.at.Before(base.at) && now.Sub(p.at) <= packetLossWindow+500*time.Millisecond {
 				base = p
 			}
 		}

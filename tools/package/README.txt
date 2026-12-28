@@ -23,12 +23,6 @@ For up to five independent profiles, enable Preferences > General >
 Allow multiple connections. The panel then controls one profile at a time.
 Closing the UI can leave the service and its sessions running.
 
-Tungsten checks latency to speed.cloudflare.com through the selected
-SOCKS5 or Xray connection. The defaults are 30 seconds on the panel and
-5 seconds in detailed statistics. Checks pause when the window is hidden
-or minimized. Change both intervals or disable checks for all profiles
-under Preferences > Network > Connection statistics.
-
 Exported files and backup ZIPs contain plaintext keys and passwords
 even with DPAPI enabled.
 
@@ -77,13 +71,6 @@ Kill Switch по умолчанию выключен. При обрыве тун
 «Общие» > «Разрешить одновременные подключения». Переключатель
 на пульте будет управлять только выбранным профилем.
 После выхода из интерфейса служба и подключения могут остаться активными.
-
-Tungsten проверяет задержку до speed.cloudflare.com через выбранное
-подключение SOCKS5 или Xray. По умолчанию проверки идут раз в 30 секунд
-на панели и раз в 5 секунд в подробной статистике. Когда окно свёрнуто
-или скрыто, проверки прекращаются. Изменить интервалы или отключить
-проверки для всех профилей можно в разделе «Параметры» > «Сеть» >
-«Статистика соединения».
 
 Файлы экспорта и резервные ZIP-архивы содержат ключи и пароли в открытом
 виде даже при включённом DPAPI.
