@@ -608,10 +608,11 @@ func (c *Capture) classifyPacket(b []byte, addr *divertAddress) bool {
 	if !tunneled {
 		return true
 	}
-	if !p.fragment && !c.wire.fixChecksums(b, addr) {
+	offload := p.localOffload(b, addr)
+	if !offload && !p.fragment && !c.wire.fixChecksums(b, addr) {
 		return false
 	}
-	c.stack.inject(b, p.version)
+	c.stack.injectPacket(b, p.version, offload)
 	return false
 }
 

@@ -29,6 +29,7 @@ import (
 type userStack struct {
 	stack         *stack.Stack
 	link          *channel.Endpoint
+	ip4, ip6      stack.NetworkEndpoint
 	ctx           context.Context
 	cancel        context.CancelFunc
 	lookup        func(flowKey) (context.Context, Route, bool)
@@ -69,6 +70,16 @@ func openUserStack(ctx context.Context, lookup func(flowKey) (context.Context, R
 	if err := u.stack.CreateNIC(1, u.link); err != nil {
 		return fail()
 	}
+	// Only the intercepting stack terminates packets from the local OS.
+	// Keep its two network endpoints to set RX offload per packet, without
+	// changing the channel NIC's checksum policy for fragments.
+	var err tcpip.Error
+	if u.ip4, err = u.stack.GetNetworkEndpoint(1, ipv4.ProtocolNumber); err != nil || u.ip4 == nil {
+		return fail()
+	}
+	if u.ip6, err = u.stack.GetNetworkEndpoint(1, ipv6.ProtocolNumber); err != nil || u.ip6 == nil {
+		return fail()
+	}
 	if err := u.stack.SetPromiscuousMode(1, true); err != nil {
 		return fail()
 	}
@@ -92,19 +103,32 @@ func openUserStack(ctx context.Context, lookup func(flowKey) (context.Context, R
 }
 
 func (u *userStack) inject(b []byte, version byte) {
+	u.injectPacket(b, version, false)
+}
+
+func (u *userStack) injectPacket(b []byte, version byte, localOffload bool) {
+	var endpoint stack.NetworkEndpoint
 	var protocol tcpip.NetworkProtocolNumber
 	switch version {
 	case 4:
-		protocol = ipv4.ProtocolNumber
+		protocol, endpoint = ipv4.ProtocolNumber, u.ip4
 	case 6:
-		protocol = ipv6.ProtocolNumber
+		protocol, endpoint = ipv6.ProtocolNumber, u.ip6
 	default:
 		return
 	}
 	// MakeWithData copies into a gVisor-owned chunk. The capture buffer is
 	// reused immediately after this call.
 	p := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(b)})
-	u.link.InjectInbound(protocol, p)
+	if localOffload {
+		// NIC.DeliverNetworkPacket would replace the per-packet flag with
+		// its link-wide capability. These endpoints still validate headers
+		// and deliver to TCP/UDP. There is no forwarding or packet socket.
+		p.RXChecksumValidated = true
+		endpoint.HandlePacket(p)
+	} else {
+		u.link.InjectInbound(protocol, p)
+	}
 	p.DecRef()
 }
 

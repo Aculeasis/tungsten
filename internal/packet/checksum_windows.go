@@ -9,6 +9,32 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 )
 
+// Only after parsePacket and a tunnel decision. Windows may have left
+// offload seeds instead of checksums. These locally generated packets end
+// at our private TCP/UDP stack. No IP header or checksum is forwarded to
+// the VPN. Avoid generating sums just to verify them immediately afterwards.
+func (p packetInfo) localOffload(b []byte, a *divertAddress) bool {
+	const outbound, loopback, impostor, ipv6 = 1 << 17, 1 << 18, 1 << 19, 1 << 20
+	if p.fragment || a.Flags&(outbound|loopback|impostor) != outbound {
+		return false
+	}
+	h := header.IPv4MinimumSize
+	switch p.version {
+	case 4:
+		if a.Flags&ipv6 != 0 || b[0] != 0x45 || b[6]&0x80 != 0 || int(header.IPv4(b).TotalLength()) != len(b) {
+			return false
+		}
+	case 6:
+		h = header.IPv6MinimumSize
+		if a.Flags&ipv6 == 0 || b[6] != p.protocol || int(header.IPv6(b).PayloadLength()) != len(b)-h {
+			return false
+		}
+	default:
+		return false
+	}
+	return p.protocol == 6 || (p.protocol == 17 && int(header.UDP(b[h:]).Length()) == len(b)-h)
+}
+
 // completeIPv4 handles one unfragmented IPv4 packet without IP options.
 // On fallback both arguments are untouched, so the caller can use the DLL.
 func completeIPv4(b []byte, a *divertAddress) bool {

@@ -4,12 +4,15 @@ package packet
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
+	"net"
 	"os"
 	"runtime"
 	"syscall"
 	"testing"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -231,7 +234,7 @@ func BenchmarkRecalcIPv4(b *testing.B) {
 
 func TestCapturedIPv4PartialOffload(t *testing.T) {
 	// On a Windows VM we observed IPChecksum set while the captured
-	// header checksum was zero. gVisor must receive valid bytes.
+	// header checksum was zero. The repair fallback must produce valid bytes.
 	for _, proto := range []byte{6, 17} {
 		offset := 36
 		if proto == 17 {
@@ -248,4 +251,126 @@ func TestCapturedIPv4PartialOffload(t *testing.T) {
 			}
 		}
 	}
+}
+
+type noRepairWire struct{ fakeWire }
+
+// A fallback here would discard the packet before it reached the stack.
+func (*noRepairWire) fixChecksums([]byte, *divertAddress) bool { return false }
+
+func TestLocalOffloadExchange(t *testing.T) {
+	for _, v := range []byte{4, 6} {
+		for _, proto := range []byte{6, 17} {
+			t.Run(fmt.Sprintf("IPv%d/%d", v, proto), func(t *testing.T) {
+				dialed := make(chan string, 1)
+				upstream, peer := net.Pipe()
+				defer peer.Close()
+				defer upstream.Close()
+				c, _ := testStackCapture(t, func(Flow) Route {
+					return Route{Profile: "test", Dial: func(_ context.Context, network, _ string) (net.Conn, error) {
+						dialed <- network
+						if network == "udp" {
+							return upstream, nil
+						}
+						return nil, net.ErrClosed
+					}}
+				})
+				c.wire = &noRepairWire{}
+				b := syntheticPacket(v, proto, 2)
+				a := divertAddress{Flags: 1 << 17}
+				if proto == 6 {
+					b = b[:len(b)-4] // SYN without data.
+				}
+				h := 20
+				if v == 4 {
+					a.Flags |= 1 << 21 // A set WinDivert flag can accompany a zero IP checksum.
+					header.IPv4(b).SetTotalLength(uint16(len(b)))
+					b[8] = 64
+				} else {
+					h = 40
+					a.Flags |= 1 << 20
+					header.IPv6(b).SetPayloadLength(uint16(len(b) - h))
+					b[7] = 64
+				}
+				if proto == 6 {
+					header.TCP(b[h:]).SetWindowSize(4096)
+					header.TCP(b[h:]).SetChecksum(0x1234)
+				} else {
+					header.UDP(b[h:]).SetChecksum(0x5678)
+					copy(b[h+header.UDPMinimumSize:], "data")
+				}
+				p, err := parsePacket(b)
+				if err != nil {
+					t.Fatal(err)
+				}
+				original := bytes.Clone(b)
+				if c.classifyPacket(b, &a) || !bytes.Equal(b, original) {
+					t.Fatal("local segment forwarded directly or mutated")
+				}
+				select {
+				case network := <-dialed:
+					if network != p.flow.Network {
+						t.Fatal("wrong network", network)
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatal("local offload packet did not reach its relay")
+				}
+				if proto == 17 {
+					// UDP can create a socket even if it drops the first datagram.
+					_ = peer.SetReadDeadline(time.Now().Add(3 * time.Second))
+					var payload [8]byte
+					if n, err := peer.Read(payload[:]); err != nil || string(payload[:n]) != "data" {
+						t.Fatalf("UDP relay got %q: %v", payload[:n], err)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestLocalOffloadBoundaries(t *testing.T) {
+	const outbound, loopback, impostor, ipv6 = 1 << 17, 1 << 18, 1 << 19, 1 << 20
+	check := func(b []byte, flags uint32, want bool) {
+		t.Helper()
+		p, err := parsePacket(b)
+		if err != nil {
+			t.Fatal("invalid fixture", err)
+		}
+		if p.localOffload(b, &divertAddress{Flags: flags}) != want {
+			t.Fatalf("v%d flags %x: want local offload %t", p.version, flags, want)
+		}
+	}
+	for _, v := range []byte{4, 6} {
+		b := syntheticPacket(v, 17, 0)
+		h, flags := 20, uint32(outbound)
+		if v == 6 {
+			h = 40
+			flags |= ipv6
+		}
+		check(b, flags, true)
+		for _, toggle := range []uint32{outbound, loopback, impostor, ipv6} {
+			check(b, flags^toggle, false)
+		}
+		check(append(bytes.Clone(b), 0), flags, false)
+		header.UDP(b[h:]).SetLength(8)
+		check(b, flags, false)
+	}
+	b := syntheticPacket(4, 6, 2)
+	b[6] = 0x20
+	check(b, outbound, false)
+	b[6] = 0x80
+	check(b, outbound, false)
+	options := append([]byte{}, b[:20]...)
+	options = append(options, 0, 0, 0, 0)
+	options = append(options, b[20:]...)
+	options[0], options[6] = 0x46, 0
+	header.IPv4(options).SetTotalLength(uint16(len(options)))
+	check(options, outbound, false)
+	b = syntheticPacket(6, 17, 0)
+	ext := append([]byte{}, b[:40]...)
+	ext[6] = 60
+	ext = append(ext, 17, 0, 0, 0, 0, 0, 0, 0)
+	ext = append(ext, b[40:]...)
+	header.IPv6(ext).SetPayloadLength(uint16(len(ext) - 40))
+	check(ext, outbound|ipv6, false)
 }
