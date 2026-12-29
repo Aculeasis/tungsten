@@ -364,6 +364,8 @@ async function checkUpdateUI(page,language,scale) {
             await checkHelp("DNS",language==="ru"?/порт 53.*Общие запросы Windows/:/port 53.*Shared Windows queries/);
             await page.screenshot({path:path.join(out,`dns-${language}-${scale}.png`)});
             await page.locator(".subtabs button").nth(2).click();
+            const profileFailure=page.getByLabel(strings[language].failure,{exact:true});
+            assert.deepEqual(await profileFailure.evaluate(el=>Array.from(el.options,o=>o.value)),["inherit","direct","block"]);
             const networks=page.locator(".rule-list").nth(2).locator("button");
             assert.deepEqual(await networks.allTextContents(),["0.0.0.0/0","::/0"]);
             await networks.first().press("F2");
@@ -384,6 +386,7 @@ async function checkUpdateUI(page,language,scale) {
             await checkHelp("hideExternalIP",language==="ru"?/FreeIPAPI и резервному сервису ipify/:/FreeIPAPI and the backup service, ipify/);
             await page.evaluate(()=>window.wtEvent("open",{section:"network"}));
             const failure=page.getByLabel(language==="ru"?"Действие по умолчанию":"Default action",{exact:true});
+            assert.deepEqual(await failure.evaluate(el=>Array.from(el.options,o=>o.value)),["direct","block"]);
             assert.equal(await failure.inputValue(),"direct");
             await failure.selectOption("block");
             await page.waitForFunction(()=>window.__state.settings.onFailure==="block");

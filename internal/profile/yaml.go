@@ -419,6 +419,41 @@ func parseYAML(name, source string, mode parseMode) (model.Profile, error) {
 	return p, nil
 }
 
+// A block scalar can contain a literal copy of the directive. In that case
+// label each candidate in a temporary copy and let the YAML parser identify
+// the comment. Re-encoding the entire document could exceed the size limit.
+var fallbackComment = regexp.MustCompile(wtPrefix + `[^#=\r\n]*=[^#=\r\n]*?fallback`)
+
+func replaceProxyFallback(source string) (string, error) {
+	matches := fallbackComment.FindAllStringIndex(source, -1)
+	replace := func(end int) string { return source[:end-len("fallback")] + "block" + source[end:] }
+	if len(matches) == 1 {
+		return replace(matches[0][1]), nil
+	}
+	tagged := []byte(source)
+	offsets := make(map[string]int, len(matches))
+	for _, match := range matches {
+		end := match[1]
+		label := fmt.Sprintf("%08d", end)
+		offsets[label] = end
+		copy(tagged[end-len("fallback"):end], label)
+	}
+	doc, err := readDocument(string(tagged))
+	if err != nil {
+		return "", err
+	}
+	lines, err := takeDirectives(doc)
+	if err != nil {
+		return "", err
+	}
+	for _, d := range lines {
+		if end, ok := offsets[d.val]; ok && strings.ToLower(d.key) == "onfailure" {
+			return replace(end), nil
+		}
+	}
+	return "", model.Problem("profileDirective")
+}
+
 // Preserve the original YAML and other directives, including explicit
 // empty DNS and quoted application names, when migrating old networks.
 func fillDirectives(source string, doc *yaml.Node, original, defaults []directive) (string, error) {
@@ -537,6 +572,15 @@ func readDirectives(p *model.Profile, lines []directive) (bool, error) {
 			}
 			p.Kind = d.val
 		case optionKeys[key] != "":
+			if key == "onfailure" && d.val == "fallback" {
+				source, err := replaceProxyFallback(p.Source)
+				if err != nil {
+					return false, err
+				}
+				p.Source = source
+				d.val = "block"
+				lines[i] = d
+			}
 			if err := readOption(&p.Options, optionKeys[key], d.val); err != nil {
 				return false, err
 			}

@@ -98,10 +98,6 @@ func TestExclusionAndOutage(t *testing.T) {
 	if g := Select(cs, "chrome", addr); !g.Block || g.ID != "xray" {
 		t.Fatal(g)
 	}
-	q.Failure = "fallback"
-	if g := Select(cs, "chrome", addr); g.Block || g.ID != "awg" {
-		t.Fatal(g)
-	}
 	q.Failure = "direct"
 	if g := Select(cs, "chrome", addr); g.Block || g.ID != "" {
 		t.Fatal(g)
@@ -218,21 +214,17 @@ func TestDNSFailurePolicy(t *testing.T) {
 	first.Resolvers = []netip.Addr{netip.MustParseAddr("192.0.2.53")}
 	other.Resolvers = []netip.Addr{netip.MustParseAddr("192.0.2.54")}
 	candidates[0].Failed = true
-	for _, tt := range []struct {
-		mode        string
-		shared, app Result
-	}{
-		{"direct", Result{}, Result{}},
-		{"block", Result{ID: "first", Block: true}, Result{ID: "first", Block: true}},
-		{"fallback", Result{ID: "other"}, Result{}},
+	for mode, failed := range map[string]Result{
+		"direct": {},
+		"block":  {ID: "first", Block: true},
 	} {
-		first.Failure = tt.mode
+		first.Failure = mode
 		for app, want := range map[string]Result{
-			"": tt.shared, `C:\Windows\System32\Svchost.EXE`: tt.shared,
-			"first.exe": tt.app, "other.exe": {ID: "other"}, "outside.exe": {},
+			"": failed, `C:\Windows\System32\Svchost.EXE`: failed,
+			"first.exe": failed, "other.exe": {ID: "other"}, "outside.exe": {},
 		} {
 			if got := DNS(candidates, app, addr); got != want {
-				t.Errorf("%s %q: got %+v, want %+v", tt.mode, app, got, want)
+				t.Errorf("%s %q: got %+v, want %+v", mode, app, got, want)
 			}
 		}
 	}
@@ -258,9 +250,9 @@ func TestDNSAppPriorityAndExclusions(t *testing.T) {
 		}
 	}
 	cs[2].Failed = true
-	byPath.Failure = "fallback"
-	if got := DNS(cs, `C:\Apps\demo.exe`, router); got.ID != "name" {
-		t.Fatal("DNS fallback did not select the next matching app rule", got)
+	byPath.Failure = "block"
+	if got := DNS(cs, `C:\Apps\demo.exe`, router); got != (Result{ID: "path", Block: true}) {
+		t.Fatal("failed path rule must block DNS even when the name matches another profile", got)
 	}
 	byName.Resolvers = nil
 	if got := DNS(cs[1:2], "demo.exe", router); got != (Result{}) {

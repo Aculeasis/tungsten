@@ -395,8 +395,7 @@ func result(c Candidate) Result {
 	return Result{ID: c.Policy.ID}
 }
 
-// Select uses the specific route before considering its loss policy. Direct
-// must not select a second profile. Fallback must re-evaluate the remainder.
+// Select applies the winning route's loss policy even if other profiles match.
 func Select(cs []Candidate, app string, addr netip.Addr) Result {
 	return selectRoute(cs, identify(app), addr.Unmap(), false)
 }
@@ -406,9 +405,6 @@ func selectRoute(cs []Candidate, exe executable, addr netip.Addr, localDNS bool)
 	var best rank
 	for _, c := range cs {
 		q := c.Policy
-		if c.Failed && q.Failure == "fallback" {
-			continue
-		}
 		k, ok := q.rank(exe, addr, localDNS)
 		if ok && (winner.Policy == nil || k.higher(best) || (k == best && q.ID < winner.Policy.ID)) {
 			winner = c
@@ -423,7 +419,7 @@ func selectRoute(cs []Candidate, exe executable, addr netip.Addr, localDNS bool)
 
 // DNS uses the socket owner's split rules. The Windows DNS Client hides
 // the caller, so shared and unattributed queries use the first configured
-// resolver list in saved profile order. Only fallback skips a failed owner.
+// resolver list in saved profile order.
 func DNS(cs []Candidate, app string, addr netip.Addr) Result {
 	exe := identify(app)
 	addr = addr.Unmap()
@@ -431,7 +427,7 @@ func DNS(cs []Candidate, app string, addr netip.Addr) Result {
 	if app == "" || strings.EqualFold(exe.base, "svchost") ||
 		len(exe.base) == len("svchost.exe") && strings.EqualFold(filepath.Base(exe.path), "svchost.exe") {
 		for _, c := range cs {
-			if len(c.Policy.Resolvers) != 0 && !(c.Failed && c.Policy.Failure == "fallback") {
+			if len(c.Policy.Resolvers) != 0 {
 				return result(c)
 			}
 		}

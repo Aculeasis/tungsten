@@ -46,12 +46,12 @@ func TestWGImportAndEdit(t *testing.T) {
 	}
 	p.ID = "test-id"
 	p.Options.Rules.Apps = []string{"other.exe", "third.exe"}
-	p.Options.OnFailure = "fallback"
+	p.Options.OnFailure = "block"
 	updated, err := Render(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.ID != p.ID || updated.Options.OnFailure != "fallback" ||
+	if updated.ID != p.ID || updated.Options.OnFailure != "block" ||
 		!reflect.DeepEqual(updated.Options.Rules.Apps, p.Options.Rules.Apps) ||
 		!strings.Contains(updated.Source, "# keep this comment") ||
 		!strings.Contains(updated.Source, "#@wt:AllowedApps = other.exe, third.exe") ||
@@ -120,13 +120,13 @@ func TestNewFormProfiles(t *testing.T) {
 			p.Options.Rules.Apps = []string{"example.exe"}
 			p.Options.Local = false
 			p.Options.BypassLAN = "on"
-			p.Options.OnFailure = "fallback"
+			p.Options.OnFailure = "direct"
 			q, err := Render(p)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if q.Kind != kind || q.Native == "" || q.Options.Local || q.Options.BypassLAN != "on" ||
-				q.Options.OnFailure != "fallback" || !reflect.DeepEqual(q.Options.Rules.Apps, p.Options.Rules.Apps) {
+				q.Options.OnFailure != "direct" || !reflect.DeepEqual(q.Options.Rules.Apps, p.Options.Rules.Apps) {
 				t.Fatal("form values did not survive rendering")
 			}
 			if !reflect.DeepEqual(q.Options.Rules.Nets, []string{"0.0.0.0/0", "::/0"}) ||
@@ -147,7 +147,7 @@ func TestNewFormProfiles(t *testing.T) {
 					}
 				}
 			}
-			for _, line := range []string{"#@wt:OnFailure = fallback", "#@wt:LocalRules = false", "#@wt:BypassLanTraffic = true", "#@wt:AllowedApps = example.exe"} {
+			for _, line := range []string{"#@wt:OnFailure = direct", "#@wt:LocalRules = false", "#@wt:BypassLanTraffic = true", "#@wt:AllowedApps = example.exe"} {
 				if strings.Count(q.Source, line) != 1 || strings.Contains(q.Native, wtPrefix) || strings.Contains(q.Source, "tungsten:") {
 					t.Fatal("wrong client directive", line)
 				}
@@ -165,6 +165,17 @@ func TestNewFormProfiles(t *testing.T) {
 			q, err = Render(q)
 			if err != nil || q.Options.OnFailure != "block" || strings.Count(q.Source, "#@wt:OnFailure = block") != 1 {
 				t.Fatal("failed to enable Kill Switch", err)
+			}
+			legacy := strings.Replace(q.Source, "OnFailure = block", "OnFailure = fallback", 1)
+			for _, parse := range []func(string, string) (model.Profile, error){Parse, ParseNew, ParseEdit} {
+				migrated, err := parse(q.Name, legacy)
+				if err != nil || migrated.Options.OnFailure != "block" || migrated.Source != q.Source {
+					t.Fatal("legacy outage mode did not migrate to Kill Switch", err)
+				}
+			}
+			q.Options.OnFailure = "fallback"
+			if _, err := Render(q); err == nil {
+				t.Fatal("form accepted a removed outage mode")
 			}
 			q.Options.OnFailure = "direct"
 			q, err = Render(q)
@@ -220,6 +231,22 @@ func TestProxyDestinationDefaults(t *testing.T) {
 	large := body + "#" + strings.Repeat("x", maxSource-len(body)-1)
 	if p, err := Parse("Example", large); err != nil || p.Source != large || !reflect.DeepEqual(p.Options.Rules.Nets, model.DefaultRules().Nets) {
 		t.Fatal("a full legacy document became unreadable", err)
+	}
+}
+
+func TestMigrateFullProxyDocument(t *testing.T) {
+	const oldMode = "#@wt:OnFailure = fallback\n"
+	const body = "outbounds: [{protocol: socks, settings: {address: proxy.example, port: 1080}}]\n"
+	for _, key := range []string{"OnFailure", "onfailure", "OnFaİlure"} {
+		note := "note: |\n  " + oldMode
+		prefix := note + "#@wt:" + key + " = "
+		suffix := "\n" + body + "#"
+		suffix += strings.Repeat("x", maxSource-len(prefix)-len("fallback")-len(suffix))
+		src := prefix + "fallback" + suffix
+		want := prefix + "block" + suffix
+		if p, err := Parse("Example", src); err != nil || p.Options.OnFailure != "block" || p.Source != want {
+			t.Fatal("full legacy document did not migrate only the outage directive", err)
+		}
 	}
 }
 

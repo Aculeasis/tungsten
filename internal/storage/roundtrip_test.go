@@ -13,12 +13,13 @@ import (
 	"tungsten/internal/profile"
 )
 
-func TestRestoreEmptyNetworksFrom010(t *testing.T) {
-	const old = "#@wt:AllowedApps = demo.exe\noutbounds:\n  - protocol: socks\n    settings: {address: proxy.example, port: 1080}\n"
+func TestMigrateSavedNetworksAndOutageMode(t *testing.T) {
+	const old = "#@wt:OnFailure = fallback\n#@wt:AllowedApps = demo.exe\noutbounds:\n  - protocol: socks\n    settings: {address: proxy.example, port: 1080}\n"
 	for _, encrypted := range []bool{false, true} {
 		dir := t.TempDir()
 		settings := model.DefaultSettings()
 		settings.Global, settings.Encryption = true, encrypted
+		settings.OnFailure = "fallback"
 		settings.Rules.Apps = []string{"global.exe"}
 		settings.Rules.Nets = nil
 		r := record{ID: NewID(), Name: "Example", File: "p-" + NewID() + ".yaml"}
@@ -44,6 +45,17 @@ func TestRestoreEmptyNetworksFrom010(t *testing.T) {
 			!slices.Equal(d.Profiles[0].Options.Rules.Apps, []string{"demo.exe"}) || d.Profiles[0].Fields["DNS"] != "" {
 			t.Fatal("reading old settings or profile changed routing or identity", err)
 		}
+		if d.Settings.OnFailure != "block" || d.Profiles[0].Options.OnFailure != "block" || !strings.Contains(d.Profiles[0].Source, "#@wt:OnFailure = block") {
+			t.Fatal("old outage settings must block immediately on load")
+		}
+		backup, err := Export(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files, exported, err := Unpack(backup)
+		if err != nil || exported == nil || exported.OnFailure != "block" || len(files) != 1 || string(files[0].Data) != d.Profiles[0].Source {
+			t.Fatal("export did not preserve migrated policy", err)
+		}
 		if err := Save(dir, d); err != nil {
 			t.Fatal(err)
 		}
@@ -59,6 +71,9 @@ func TestRestoreEmptyNetworksFrom010(t *testing.T) {
 			t.Fatal("migrated profile rewritten on every save", err)
 		}
 		metadata, err := readFile(dir, indexName, maxIndexBytes)
+		if err != nil || !strings.Contains(string(metadata), `"onFailure":"block"`) {
+			t.Fatal("migrated outage mode missing from saved index", err)
+		}
 		if err != nil || !strings.Contains(string(metadata), `"nets":["0.0.0.0/0","::/0"]`) {
 			t.Fatal("global destinations missing from saved index", err)
 		}
@@ -68,7 +83,7 @@ func TestRestoreEmptyNetworksFrom010(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, restored, err := Unpack(makeZip(t, map[string]string{settingsFile: string(body), "profiles/socks5/Example.yaml": old}))
-		if err != nil || restored == nil || !slices.Equal(restored.Rules.Nets, model.DefaultRules().Nets) || !slices.Equal(restored.Rules.Apps, settings.Rules.Apps) {
+		if err != nil || restored == nil || restored.OnFailure != "block" || !slices.Equal(restored.Rules.Nets, model.DefaultRules().Nets) || !slices.Equal(restored.Rules.Apps, settings.Rules.Apps) {
 			t.Fatal("backup lost global rules", err)
 		}
 	}

@@ -167,7 +167,7 @@ func Unpack(b []byte) ([]model.ImportFile, *model.Settings, error) {
 				return nil, nil, model.Problem("archiveSettings")
 			}
 			s := envelope.Settings
-			restoreNetworks(s)
+			migrateSettings(s)
 			if !model.ValidProfileList(s.AutoProfiles) {
 				return nil, nil, model.Problem("invalidArchiveProfiles")
 			}

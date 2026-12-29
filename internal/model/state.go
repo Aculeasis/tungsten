@@ -42,7 +42,7 @@ func DefaultSettings() Settings {
 }
 
 func ValidFailure(mode string) bool {
-	return mode == "direct" || mode == "fallback" || mode == "block"
+	return mode == "direct" || mode == "block"
 }
 
 // ValidProfileList checks the shape of an auto-connect or restore list.

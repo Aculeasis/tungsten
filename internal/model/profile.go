@@ -40,7 +40,7 @@ type Options struct {
 	Local     bool   `json:"local"`
 	Rules     Rules  `json:"rules"`
 	BypassLAN string `json:"bypassLan"` // inherit, on, off
-	OnFailure string `json:"onFailure"` // inherit, block, fallback, direct
+	OnFailure string `json:"onFailure"` // inherit, block, direct
 }
 
 func DefaultOptions() Options {

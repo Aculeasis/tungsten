@@ -1374,7 +1374,7 @@
       return node("section",{class:"card dpi-card"},toggle,body);
     });
   }
-  const failureChoices=[["direct","direct"],["fallback","fallback"],["block","block"]];
+  const failureChoices=[["direct","direct"],["block","block"]];
   function failureField() {
     return field("failure",editor.options.onFailure || "inherit",v => {editor.options.onFailure=v; markEditor();},
       {choices:[["inherit","inherit"],...failureChoices]});

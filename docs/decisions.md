@@ -63,8 +63,9 @@ A transport error keeps the profile active while the service retries. Suppose **
 | Setting | Result while Browser has failed |
 | --- | --- |
 | `direct` (default) | Windows handles it directly, bypassing Default as well. |
-| `fallback` | Select again without Browser. Default wins here. If no profile matches, Windows handles it. |
 | `block` (kill switch) | Drop matching traffic even though Default is available. |
+
+Tungsten converts the former `fallback` setting to `block` when reading saved settings, profiles and backups. Profiles set to **Default** still inherit the global setting.
 
 Manually disconnecting Browser removes its rule. A service or driver failure can stop capture altogether, so blocking cannot be guaranteed across that failure or a reboot. See [outage tests](../internal/service/manager_test.go).
 

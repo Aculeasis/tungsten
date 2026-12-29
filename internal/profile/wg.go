@@ -202,6 +202,11 @@ func parseWG(name, source string, mode parseMode) (model.Profile, error) {
 				return model.Profile{}, model.Problem("profileDuplicateField", canon)
 			}
 			seen[key] = true
+			if canon == "OnFailure" && e.value == "fallback" {
+				e.value = "block"
+				doc.lines[e.line] = strings.Replace(doc.lines[e.line], "fallback", e.value, 1)
+				p.Source = strings.Join(doc.lines, "\n")
+			}
 			if err := readOption(&p.Options, canon, e.value); err != nil {
 				return model.Profile{}, err
 			}

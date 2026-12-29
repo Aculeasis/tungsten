@@ -245,7 +245,7 @@ func TestGlobalOutagePolicyUpdatesOnlyInheritingSessions(t *testing.T) {
 		}
 	}
 	check(true)
-	for _, mode := range []string{"direct", "fallback", "block"} {
+	for _, mode := range []string{"direct", "block"} {
 		cfg.OnFailure = mode
 		must(t, m, model.Request{Method: "settings", Settings: cfg})
 		if a.policy.Failure != mode {
@@ -253,11 +253,13 @@ func TestGlobalOutagePolicyUpdatesOnlyInheritingSessions(t *testing.T) {
 		}
 		check(mode == "block")
 	}
-	cfg.OnFailure = "inherit"
-	if _, err := m.Call(model.Request{Method: "settings", Settings: cfg}, false); err == nil {
-		t.Fatal("invalid global inheritance")
+	for _, mode := range []string{"inherit", "fallback"} {
+		cfg.OnFailure = mode
+		if _, err := m.Call(model.Request{Method: "settings", Settings: cfg}, false); err == nil {
+			t.Fatal("accepted invalid global outage mode", mode)
+		}
+		check(true)
 	}
-	check(true)
 }
 
 func TestRoutingFailureAndSwitch(t *testing.T) {
