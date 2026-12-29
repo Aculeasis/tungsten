@@ -44,14 +44,18 @@ func TestWGImportAndEdit(t *testing.T) {
 			t.Fatalf("client directive %s reached the engine", s)
 		}
 	}
-	p.ID = "test-id"
+	p.ID, p.FallbackID = "test-id", "test-target"
+	if unchanged, err := Render(p); err != nil || unchanged.FallbackID != p.FallbackID || unchanged.Source != source {
+		t.Fatal("index-only edit changed source or lost fallback", err)
+	}
 	p.Options.Rules.Apps = []string{"other.exe", "third.exe"}
 	p.Options.OnFailure = "block"
 	updated, err := Render(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.ID != p.ID || updated.Options.OnFailure != "block" ||
+	if updated.ID != p.ID || updated.FallbackID != p.FallbackID || strings.Contains(updated.Source, p.FallbackID) ||
+		updated.Options.OnFailure != "block" ||
 		!reflect.DeepEqual(updated.Options.Rules.Apps, p.Options.Rules.Apps) ||
 		!strings.Contains(updated.Source, "# keep this comment") ||
 		!strings.Contains(updated.Source, "#@wt:AllowedApps = other.exe, third.exe") ||

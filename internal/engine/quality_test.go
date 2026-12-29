@@ -85,6 +85,54 @@ func TestIndependentSinglePacketsDoNotMeasureLoss(t *testing.T) {
 	}
 }
 
+func TestHandshakeRetryBudgetPerPeer(t *testing.T) {
+	const sending = "%v - Sending handshake initiation"
+	for _, cfg := range []struct {
+		value string
+		limit int
+	}{{"", device.MaxTimerHandshakes + 2}, {"0", device.MaxTimerHandshakes + 2}, {"2", 4}, {"1-3", 5}} {
+		q := newWGQuality(cfg.value, "0-5")
+		var first, second device.Peer
+		q.attach(&first)
+		q.attach(&second)
+		for range cfg.limit {
+			q.log(sending, &first)
+			q.log(sending, &second)
+		}
+		q.log("%v - Received handshake response", &first)
+		q.log(sending, &first)
+		if q.gaveUp.Load() {
+			t.Fatal("gave up before exhausting per-peer retries", cfg.value)
+		}
+		q.log(sending, &second)
+		if q.gaveUp.Load() {
+			t.Fatal("a short burst exhausted a ranged timeout")
+		}
+		q.log("%s - Handshake did not complete after %d attempts, giving up", &first, cfg.limit)
+		firstStats, _ := q.peers.Load(&first)
+		if !q.gaveUp.Swap(false) || firstStats.(*wgPeer).unanswered != 0 {
+			t.Fatal("native retry exhaustion did not reset the failed peer")
+		}
+		q.log(sending, &first)
+		q.replied(&first)
+		q.log("%s - Handshake did not complete after %d attempts, giving up", &first, cfg.limit)
+		if q.gaveUp.Swap(false) {
+			t.Fatal("a late timeout overrode a successful reply")
+		}
+		stats, _ := q.peers.Load(&second)
+		stats.(*wgPeer).firstSend -= int64(5*cfg.limit+1) * qpcFrequency()
+		q.log(sending, &second)
+		if !q.gaveUp.Swap(false) {
+			t.Fatal("unanswered attempts did not signal failure", cfg.value)
+		}
+		q.log("%v - Received handshake response", &second)
+		q.log(sending, &second)
+		if q.gaveUp.Load() {
+			t.Fatal("authenticated response did not reset the count")
+		}
+	}
+}
+
 func BenchmarkWGObservation(b *testing.B) {
 	var r reception
 	observe := r.accept

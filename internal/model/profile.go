@@ -50,15 +50,16 @@ func DefaultOptions() Options {
 // Profile contains secrets. Keep it out of state snapshots and diagnostics.
 // Native is compiled input for the selected engine, never an IPC field.
 type Profile struct {
-	ID       string            `json:"id"`
-	Revision string            `json:"revision,omitempty"` // Editor's original document, only on IPC copies.
-	Name     string            `json:"name"`
-	Kind     string            `json:"kind"` // wg, awg, xray, socks5
-	Source   string            `json:"source"`
-	Fields   map[string]string `json:"fields"`
-	Options  Options           `json:"options"`
-	Warnings []*UserError      `json:"warnings,omitempty"`
-	Native   string            `json:"-"`
+	ID         string            `json:"id"`
+	FallbackID string            `json:"fallbackId,omitempty"` // Local index reference, never embedded in Source.
+	Revision   string            `json:"revision,omitempty"`   // Editor's original document, only on IPC copies.
+	Name       string            `json:"name"`
+	Kind       string            `json:"kind"` // wg, awg, xray, socks5
+	Source     string            `json:"source"`
+	Fields     map[string]string `json:"fields"`
+	Options    Options           `json:"options"`
+	Warnings   []*UserError      `json:"warnings,omitempty"`
+	Native     string            `json:"-"`
 	// Inactive Xray form controls for the editor. Derived from Source on
 	// read and preview, never used as input when rendering edits.
 	Sections map[string]map[string]string `json:"sections,omitempty"`

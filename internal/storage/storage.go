@@ -31,9 +31,10 @@ const maxIndexBytes = 4 << 20
 const maxPayloadBytes = model.MaxProfileBytes + (64 << 10)
 
 type record struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	File string `json:"file"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	File       string `json:"file"`
+	FallbackID string `json:"fallbackId,omitempty"`
 }
 
 type manifest struct {
@@ -209,6 +210,11 @@ func (m manifest) validate() error {
 		}
 		ids[r.ID], files[r.File] = true, true
 	}
+	for _, r := range m.Profiles {
+		if !validFallback(r.ID, r.FallbackID, ids) {
+			return errors.New("invalid stored fallback profile")
+		}
+	}
 	return validateMetadata(m.metadata(), ids)
 }
 
@@ -248,7 +254,7 @@ func readProfiles(dir string, m manifest) ([]model.Profile, error) {
 			return nil, errors.New("duplicate stored profile name within type")
 		}
 		names[key] = true
-		p.ID = r.ID
+		p.ID, p.FallbackID = r.ID, r.FallbackID
 		profiles = append(profiles, p)
 	}
 	return profiles, nil
@@ -481,7 +487,7 @@ func Save(dir string, d Data) (saveErr error) {
 		}
 	}()
 	for i, p := range d.Profiles {
-		r := record{ID: p.ID, Name: p.Name}
+		r := record{ID: p.ID, Name: p.Name, FallbackID: p.FallbackID}
 		if previous, ok := oldByID[p.ID]; ok && old.Settings.Encryption == d.Settings.Encryption {
 			source, err := readSource(dir, previous, old.Settings.Encryption)
 			if err != nil {

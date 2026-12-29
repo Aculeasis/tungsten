@@ -34,7 +34,7 @@ type checker struct {
 	panel   atomic.Uint32
 }
 
-var stages = []string{"main", "settings", "remote", "local", "split", "dpi"}
+var stages = []string{"main", "settings", "remote", "local", "split", "dpi", "advanced"}
 var panelStates = []string{"main", "idle", "ready", "xray", "socks"}
 
 func (c *checker) CapturePreviewCompleted(code uintptr) uintptr {
@@ -177,7 +177,7 @@ func (c *checker) inspect(w *window) {
      if(stage>=2) {
        const controls=[...panel.querySelectorAll("input,textarea,select")];
        const captions=[...panel.querySelectorAll("[data-help]")];
-       ok=ok&&document.querySelectorAll(".subtabs button").length===4&&controls.length>0
+       ok=ok&&document.querySelectorAll(".subtabs button").length===5&&controls.length>0
          &&controls.every(el=>!el.closest("[data-help],[title]"))&&captions.length>0&&captions.every(el=>{
          const tip=document.getElementById("help-"+el.dataset.help);
          return el.matches("label,span,strong")&&tip?.getAttribute("role")==="tooltip"&&tip.textContent.length>0;
@@ -197,6 +197,11 @@ func (c *checker) inspect(w *window) {
        ok=ok&&atob(key).length===32&&h.querySelector("input").type==="password"
          &&h.querySelectorAll("button").length===2&&card.scrollWidth<=card.clientWidth+1;
      }
+     if(stage===6) {
+       const [loss,fallback]=panel.querySelectorAll(".scroll select");
+       ok=ok&&loss.value==="inherit"&&fallback.value===""&&Array.from(fallback.options,o=>o.value).join(",")===",studio,work"
+         &&fallback.getAttribute("aria-describedby")==="help-fallbackProfile";
+     }
      if(stage===1){
        const nets=document.querySelector("#toggle-networks");
        ok=ok&&!panel.querySelector("#profile-details .btn.primary")&&nets.getBoundingClientRect().bottom<=innerHeight
@@ -213,7 +218,11 @@ func (c *checker) inspect(w *window) {
        ok=ok&&!!saved.id&&fresh.id===edited.id&&after.source.includes("192.0.2.9:51820")&&after.source.includes("#@wt:");
        const copy=await window.wt("duplicate",{id:saved.id});
        ok=ok&&await window.wt("moveProfile",{id:copy.id,beforeId:saved.id});
+       await window.wt("save",{mode:"fallback",profile:{id:after.id,revision:after.revision,fallbackId:copy.id}});
+       const linked=await window.wt("read",{id:saved.id});
+       ok=ok&&linked.fallbackId===copy.id&&linked.source===after.source&&linked.revision!==after.revision;
        await window.wt("delete",{id:copy.id});
+       ok=ok&&!(await window.wt("read",{id:saved.id})).fallbackId;
        await window.wt("delete",{id:saved.id});
      }
    }

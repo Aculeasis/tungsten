@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -17,9 +16,16 @@ import (
 
 const settingsFile = "tungsten-settings.json"
 
-type archiveSettings struct {
-	Version  int             `json:"version"`
-	Settings *model.Settings `json:"settings"`
+// Each fallback adds two paths instead of a local ID. Reserve room for
+// JSON-escaped profile names and their fixed directory and extension.
+const maxBackupSettings = maxIndexBytes + 2*model.MaxProfilesPerImport*(6*model.MaxNameUnits+64)
+
+// BackupSettings uses archive paths for all profile references. Fallbacks
+// travel with the profiles even when importing without application settings.
+type BackupSettings struct {
+	Version         int `json:"version"`
+	*model.Settings `json:"settings"`
+	Fallbacks       map[string]string `json:"fallbacks,omitempty"`
 }
 
 // SourceExtension returns the filename extension for a plaintext profile.
@@ -65,7 +71,7 @@ func Export(d Data) ([]byte, error) {
 		if err != nil || parsed.Kind != p.Kind {
 			return nil, model.Problem("archiveExport")
 		}
-		// The relative path also identifies the startup selection after import,
+		// The relative path also identifies startup and fallback selections,
 		// when local IDs change and a name may belong to several kinds.
 		file := "profiles/" + p.Kind + "/" + p.Name + SourceExtension(p.Kind)
 		byID[p.ID], names[key] = file, true
@@ -83,9 +89,22 @@ func Export(d Data) ([]byte, error) {
 		settings.AutoProfiles = append(settings.AutoProfiles, name)
 	}
 	settings.Encryption = false
-	b, err := json.Marshal(archiveSettings{formatVersion, &settings})
+	backup := BackupSettings{Version: formatVersion, Settings: &settings, Fallbacks: make(map[string]string)}
+	for _, p := range d.Profiles {
+		if p.FallbackID == "" {
+			continue
+		}
+		if p.FallbackID == p.ID || byID[p.FallbackID] == "" {
+			return nil, model.Problem("archiveFallback")
+		}
+		backup.Fallbacks[byID[p.ID]] = byID[p.FallbackID]
+	}
+	b, err := json.Marshal(backup)
 	if err != nil {
 		return nil, err
+	}
+	if len(b) > maxBackupSettings {
+		return nil, model.Problem("archiveSize")
 	}
 	if err := add(settingsFile, b); err != nil {
 		return nil, err
@@ -102,7 +121,7 @@ func Export(d Data) ([]byte, error) {
 // Unpack reads an archive in memory without extracting any path. Only our
 // own root settings file is recognized. Import never restores local trust or
 // enables automatic startup and connections.
-func Unpack(b []byte) ([]model.ImportFile, *model.Settings, error) {
+func Unpack(b []byte) ([]model.ImportFile, *BackupSettings, error) {
 	if len(b) > model.MaxArchiveBytes {
 		return nil, nil, model.Problem("archiveSize")
 	}
@@ -114,7 +133,7 @@ func Unpack(b []byte) ([]model.ImportFile, *model.Settings, error) {
 		return nil, nil, model.Problem("archiveEntries")
 	}
 	var files []model.ImportFile
-	var settings *model.Settings
+	var settings *BackupSettings
 	seen := map[string]bool{}
 	total := int64(0)
 	for _, f := range zr.File {
@@ -146,7 +165,7 @@ func Unpack(b []byte) ([]model.ImportFile, *model.Settings, error) {
 		limit := int64(model.MaxProfileBytes)
 		isSettings := n == settingsFile
 		if isSettings {
-			limit = maxIndexBytes
+			limit = maxBackupSettings
 		}
 		if f.UncompressedSize64 > uint64(limit) || f.UncompressedSize64 > uint64(model.MaxArchiveBytes-total) {
 			return nil, nil, model.Problem("archiveContents")
@@ -162,7 +181,7 @@ func Unpack(b []byte) ([]model.ImportFile, *model.Settings, error) {
 		}
 		total += int64(len(data))
 		if isSettings {
-			var envelope archiveSettings
+			var envelope BackupSettings
 			if err := json.Unmarshal(data, &envelope); err != nil || envelope.Version != formatVersion || envelope.Settings == nil {
 				return nil, nil, model.Problem("archiveSettings")
 			}
@@ -175,7 +194,7 @@ func Unpack(b []byte) ([]model.ImportFile, *model.Settings, error) {
 			s.Startup = "off"
 			s.Launch = false
 			s.ConnectOnLaunch = false
-			settings = s
+			settings = &envelope
 			continue
 		}
 		ext := strings.ToLower(path.Ext(n))
@@ -195,16 +214,23 @@ func Unpack(b []byte) ([]model.ImportFile, *model.Settings, error) {
 		return nil, nil, model.Problem("archiveEmpty")
 	}
 	if settings != nil {
+		paths := make(map[string]bool, len(files))
 		for _, file := range files {
 			kind, ok := strings.CutPrefix(path.Dir(file.Name), "profiles/")
 			if !ok || (kind != "wg" && kind != "awg" && kind != "socks5" && kind != "xray") ||
 				path.Ext(file.Name) != SourceExtension(kind) {
 				return nil, nil, model.Problem("archiveLayout")
 			}
+			paths[file.Name] = true
 		}
 		for _, name := range settings.AutoProfiles {
-			if !slices.ContainsFunc(files, func(f model.ImportFile) bool { return f.Name == name }) {
+			if !paths[name] {
 				return nil, nil, model.Problem("invalidArchiveProfiles")
+			}
+		}
+		for source, target := range settings.Fallbacks {
+			if !paths[source] || !paths[target] || source == target {
+				return nil, nil, model.Problem("archiveFallback")
 			}
 		}
 	}

@@ -46,6 +46,7 @@ type active struct {
 	last        time.Time
 	next        time.Time
 	attempts    int
+	failover    failoverState
 	history     qualityWindow
 	upFired     bool
 	stopUp      func()
@@ -80,7 +81,12 @@ func (a *active) changed(p model.Profile, s model.Settings) bool {
 
 type opening struct {
 	id     string
+	fromID string
 	cancel context.CancelFunc
+}
+type stopWaiter struct {
+	count       int
+	interrupted bool // the requested profile's replacement was already stopped
 }
 type routeTable struct {
 	candidates []routing.Candidate
@@ -103,29 +109,31 @@ type published struct {
 func (v *published) revise() { v.base.Revision = storage.NewID() }
 
 type Manager struct {
-	op          sync.Mutex
-	pending     atomic.Pointer[opening]
-	draining    atomic.Bool
-	stopMu      sync.Mutex
-	stopWaiters map[string]int
-	ctx         context.Context
-	cancel      context.CancelFunc
-	dir, driver string
-	offline     bool
-	closed      bool
-	recovery    bool
-	data        storage.Data
-	sessions    map[string]*active
-	panelOpened time.Time
-	panelUntil  time.Time
-	problems    map[string]*model.UserError
-	capture     capture
-	view        atomic.Pointer[published]
-	routes      atomic.Pointer[routeTable]
-	journal     logBuffer
-	runScript   func(context.Context, string) error
-	open        func(context.Context, model.Profile) (runtime, error)
-	intercept   func(context.Context, string, packet.Decide) (capture, error)
+	op             sync.Mutex
+	pending        atomic.Pointer[opening]
+	draining       atomic.Bool
+	stopMu         sync.Mutex
+	stopWaiters    map[string]*stopWaiter
+	ctx            context.Context
+	cancel         context.CancelFunc
+	dir, driver    string
+	offline        bool
+	closed         bool
+	recovery       bool
+	data           storage.Data
+	sessions       map[string]*active
+	panelOpened    time.Time
+	panelUntil     time.Time
+	problems       map[string]*model.UserError
+	failoverID     string
+	failoverErrors []model.FailoverEvent
+	capture        capture
+	view           atomic.Pointer[published]
+	routes         atomic.Pointer[routeTable]
+	journal        logBuffer
+	runScript      func(context.Context, string) error
+	open           func(context.Context, model.Profile) (runtime, error)
+	intercept      func(context.Context, string, packet.Decide) (capture, error)
 }
 
 func New(dir, driver string, offline bool) (*Manager, error) {
@@ -135,7 +143,7 @@ func New(dir, driver string, offline bool) (*Manager, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &Manager{ctx: ctx, cancel: cancel, dir: dir, driver: driver, offline: offline, data: d, sessions: map[string]*active{}, problems: map[string]*model.UserError{}}
-	m.stopWaiters = make(map[string]int)
+	m.stopWaiters = make(map[string]*stopWaiter)
 	m.runScript = executeScript
 	m.open = func(ctx context.Context, p model.Profile) (runtime, error) {
 		if c, ok := m.capture.(*packet.Capture); ok {
@@ -201,8 +209,11 @@ func (m *Manager) publishRoutes() {
 		if a == nil {
 			continue
 		}
-		t.candidates = append(t.candidates, routing.Candidate{Policy: a.policy, Failed: a.state.State == "error"})
-		p := &profileRoutes{standard: packet.Route{Profile: id, Block: a.transport == nil}}
+		// Hold traffic during an immediate handoff. A delay or a rejected
+		// switch uses the profile's normal loss policy.
+		switching := a.failover.pending && a.next.IsZero()
+		t.candidates = append(t.candidates, routing.Candidate{Policy: a.policy, Failed: a.state.State == "error" && !switching})
+		p := &profileRoutes{standard: packet.Route{Profile: id, Block: a.transport == nil || switching}}
 		if a.transport != nil {
 			p.standard.Dial = a.transport.Dial
 		}
@@ -232,6 +243,8 @@ func (m *Manager) publish() {
 	v.base = model.State{Online: !m.offline, Version: model.Version, Settings: m.data.Settings, Selected: m.data.Selected, Profiles: make([]model.Summary, 0, len(m.data.Profiles)), Logs: []model.Entry{}}
 	v.revise()
 	st := &v.base
+	st.FailoverID = m.failoverID
+	st.FailoverErrors = slices.Clone(m.failoverErrors)
 	for _, p := range m.data.Profiles {
 		a := m.sessions[p.ID]
 		var item model.Summary
@@ -244,7 +257,7 @@ func (m *Manager) publish() {
 			item.State = a.state.State
 			item.Active = true
 			item.Problem = a.state.Problem
-			item.Since = a.state.Since
+			item.Since = a.state.Since.Unix()
 			item.Changed = a.changed(p, m.data.Settings)
 			item.Local = a.source.Options.Local
 			item.Global = a.global
@@ -268,6 +281,7 @@ func (m *Manager) publish() {
 			item.Endpoint = endpoint(p)
 		}
 		item.ID, item.Name, item.Kind = p.ID, p.Name, p.Kind
+		item.FallbackID = p.FallbackID
 		item.HasScripts = hasCommands(p)
 		item.Approved = !m.recovery && item.HasScripts && m.approved(p)
 		if item.Active {
@@ -349,12 +363,20 @@ func (m *Manager) recoverStorage() error {
 func (m *Manager) applyData(d storage.Data) {
 	previous := m.data.Settings.OnFailure
 	m.data = d
-	if previous == d.Settings.OnFailure {
-		return
-	}
 	changed := false
-	for _, a := range m.sessions {
-		if mode := a.source.Options.OnFailure; mode != "" && mode != "inherit" {
+	for id, a := range m.sessions {
+		// Editing the live fallback can start or cancel an immediate
+		// handoff on an already failed route without reopening it.
+		if p := m.find(id); p != nil && a.source.FallbackID != p.FallbackID {
+			a.source.FallbackID = p.FallbackID
+			a.failover = failoverState{}
+			if a.state.State == "error" {
+				m.schedule(a, time.Now())
+				changed = true
+			}
+		}
+		mode := a.source.Options.OnFailure
+		if previous == d.Settings.OnFailure || mode != "" && mode != "inherit" {
 			continue
 		}
 		policy := *a.policy
@@ -362,22 +384,40 @@ func (m *Manager) applyData(d storage.Data) {
 		a.policy = &policy
 		changed = true
 	}
+	m.failoverErrors = slices.DeleteFunc(m.failoverErrors, func(e model.FailoverEvent) bool {
+		p := m.find(e.FromID)
+		return p == nil || p.FallbackID != e.ToID
+	})
 	if changed {
 		m.publishRoutes()
 	}
 }
 
 func (m *Manager) remember() error {
+	return m.rememberSwitch("", "")
+}
+
+// Persist the proposed group and selection together, before stopping the
+// source. Other selections in multi-connect mode belong to the user.
+func (m *Manager) rememberSwitch(from, to string) error {
 	ids := make([]string, 0, len(m.sessions))
 	for _, p := range m.data.Profiles {
-		if m.sessions[p.ID] != nil {
+		if p.ID == to || p.ID != from && m.sessions[p.ID] != nil {
 			ids = append(ids, p.ID)
 		}
 	}
-	if slices.Equal(ids, m.data.Restore) {
+	d := m.data
+	// A partial automatic startup keeps the last complete restore group
+	// until the user explicitly connects or disconnects a profile.
+	if from != "" && (len(d.Restore) != len(m.sessions) || slices.ContainsFunc(d.Restore, func(id string) bool { return m.sessions[id] == nil })) {
+		ids = d.Restore
+	}
+	if to != "" && (!d.Settings.MultiConnect || d.Selected == from) {
+		d.Selected = to
+	}
+	if d.Selected == m.data.Selected && slices.Equal(ids, m.data.Restore) {
 		return nil
 	}
-	d := m.data
 	d.Restore = ids
 	return m.commitIndex(d)
 }

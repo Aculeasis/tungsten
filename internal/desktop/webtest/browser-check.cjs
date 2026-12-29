@@ -242,7 +242,7 @@ async function checkUpdateUI(page,language,scale) {
           product==="Tungsten Dev"?"rgb(255, 171, 67)":"rgb(86, 197, 255)");
         await page.screenshot({path:path.join(out,`${mode}-${scale}.png`)});
         const checkNarrowLayout=async () => {
-          const sizes=mode==="main" ? [[390,530],[390,430]] : [[700,570],[634,530],[463,430],[410,480]];
+          const sizes=mode==="main" ? [[390,530],[390,430]] : [[700,570],[634,530],[556,480],[463,430],[410,480]];
           for (const [width,height] of sizes) {
             await page.setViewportSize({width,height});
             const clipped=await page.evaluate(()=>{
@@ -302,7 +302,21 @@ async function checkUpdateUI(page,language,scale) {
             await filter.selectOption("one");
             assert.doesNotMatch(await page.locator("#log-output").textContent(),/timeout/);
             await filter.selectOption("");
-            await page.evaluate(()=>window.wtEvent("open",{section:"profiles"}));
+            await page.evaluate(()=>window.wtEvent("open",{section:"profiles",id:"one"}));
+            const details=page.locator("#profile-details");
+            await details.locator("#packet-sizes").waitFor();
+            const tr=strings[language];
+            assert.deepEqual(await details.locator(".section-title").allTextContents(),
+              [tr.remote,tr.local,tr.split,tr.dpi,tr.profileAdvanced]);
+            assert.ok((await details.locator(".details-grid").last().textContent()).includes(tr.fallbackProfile+tr.noFallback));
+            for (const [width,height] of [[410,480],[634,530],[850,905]]) {
+              await page.setViewportSize({width,height});
+              assert.ok(await details.evaluate(el=>el.scrollWidth<=el.clientWidth+1 &&
+                [...el.querySelectorAll(".details-grid,.section-title")].every(section=>section.scrollWidth<=section.clientWidth+1)),
+                language+" profile summary "+width);
+            }
+            await page.screenshot({path:path.join(out,`profile-summary-${language}-${scale}.png`)});
+            await page.setViewportSize(viewport);
             const labels=language==="ru" ? ["Создать профиль","Импортировать","Дублировать","Экспортировать","Экспортировать все","Переместить профиль вверх","Переместить профиль вниз"]
               : ["Create profile","Import","Duplicate","Export","Export all","Move profile up","Move profile down"];
             for (const [i,label] of labels.entries()) {
@@ -363,9 +377,25 @@ async function checkUpdateUI(page,language,scale) {
             await page.locator('label[data-help="DNS"]').hover();
             await checkHelp("DNS",language==="ru"?/порт 53.*Общие запросы Windows/:/port 53.*Shared Windows queries/);
             await page.screenshot({path:path.join(out,`dns-${language}-${scale}.png`)});
-            await page.locator(".subtabs button").nth(2).click();
+            await page.locator(".subtabs button").last().press("Enter");
             const profileFailure=page.getByLabel(strings[language].failure,{exact:true});
             assert.deepEqual(await profileFailure.evaluate(el=>Array.from(el.options,o=>o.value)),["inherit","direct","block"]);
+            const fallback=page.getByLabel(strings[language].fallbackProfile,{exact:true});
+            assert.deepEqual(await fallback.evaluate(el=>Array.from(el.options,o=>o.value)),["","one","two","three"]);
+            assert.equal(await fallback.inputValue(),"");
+            await page.keyboard.press("Tab");
+            assert.ok(await profileFailure.evaluate(el=>el===document.activeElement));
+            await page.keyboard.press("Tab");
+            assert.ok(await fallback.evaluate(el=>el===document.activeElement));
+            await fallback.selectOption("two");
+            await page.screenshot({path:path.join(out,`fallback-${language}-${scale}.png`)});
+            await page.locator('label[data-help="fallbackProfile"]').hover();
+            await checkHelp("fallbackProfile",language==="ru"?/правила маршрутизации/:/routing rules/);
+            await page.keyboard.press("Escape");
+            await checkNarrowLayout();
+            await fallback.selectOption("");
+            await page.locator(".subtabs button").nth(2).click();
+            assert.equal(await profileFailure.count()+await fallback.count(),0);
             const networks=page.locator(".rule-list").nth(2).locator("button");
             assert.deepEqual(await networks.allTextContents(),["0.0.0.0/0","::/0"]);
             await networks.first().press("F2");
@@ -487,13 +517,7 @@ async function checkUpdateUI(page,language,scale) {
           await page.screenshot({path:path.join(out,`rules-${scale}.png`)});
           await nets.click();
           assert.equal(await page.locator(".rule-columns:visible").count(),0);
-          await page.getByRole("button",{name:"Отозвать разрешение"}).click();
-          await page.getByRole("dialog").getByRole("button",{name:"Отмена"}).click();
-          assert.equal(await page.evaluate(()=>window.__calls.filter(([m])=>m==="revoke").length),0);
-          await page.getByRole("button",{name:"Отозвать разрешение"}).click();
-          await page.getByRole("dialog").getByRole("button",{name:"Отозвать разрешение"}).click();
-          await page.getByRole("button",{name:"Разрешить скрипты"}).waitFor();
-          assert.equal(await page.evaluate(()=>window.__calls.filter(([m])=>m==="revoke").length),1);
+          assert.equal(await page.locator("#profile-details .btn").count(),0);
           await page.locator("#toggle-applications .rule-preview").hover();
           await noHelp();
           await page.locator("#toggle-applications .muted").hover();
@@ -502,6 +526,18 @@ async function checkUpdateUI(page,language,scale) {
           assert.equal(await tooltip.count(),0);
           await page.getByRole("button",{name:"Изменить",exact:true}).click();
           await page.locator(".subtabs").waitFor();
+          await page.locator(".subtabs button").nth(1).click();
+          const permission=page.getByRole("checkbox",{name:strings.ru.scriptPermission});
+          assert.ok(await permission.isChecked());
+          await permission.click();
+          await page.getByRole("dialog").getByRole("button",{name:"Отмена"}).click();
+          assert.ok(await permission.isChecked());
+          assert.equal(await page.evaluate(()=>window.__calls.filter(([m])=>m==="revoke").length),0);
+          await permission.click();
+          await page.getByRole("dialog").getByRole("button",{name:"Да",exact:true}).click();
+          await page.waitForFunction(()=>!document.querySelector("#script-permission").checked);
+          assert.equal(await page.evaluate(()=>window.__calls.filter(([m])=>m==="revoke").length),1);
+          await page.locator(".subtabs button").first().click();
           await checkNarrowLayout();
           await page.screenshot({path:path.join(out,`editor-${scale}.png`)});
           const endpoint=page.locator('input[aria-describedby="help-Endpoint"]');
@@ -545,7 +581,7 @@ async function checkUpdateUI(page,language,scale) {
           await noHelp();
           assert.equal(await page.locator("#editor-save").isDisabled(),true);
           const tabs=page.locator(".subtabs button");
-          assert.equal(await tabs.count(),4);
+          assert.equal(await tabs.count(),5);
           assert.ok(await tabs.evaluateAll(items=>items.every(el=>el.scrollWidth<=el.clientWidth+1)));
           await tabs.nth(2).focus();
           await page.keyboard.press("Tab");
@@ -639,7 +675,7 @@ async function checkUpdateUI(page,language,scale) {
           assert.equal(await page.evaluate(()=>document.activeElement===window.__focusedInput),true);
           await page.evaluate(()=>window.__appearance("en","light"));
           await page.waitForFunction(()=>document.documentElement.lang==="en");
-          assert.deepEqual(await tabs.allTextContents(),["Remote server","Local interface","Split tunneling","DPI protection"]);
+          assert.deepEqual(await tabs.allTextContents(),["Remote server","Local interface","Split tunneling","DPI protection","Advanced"]);
           assert.deepEqual(await page.evaluate(()=>({tag:document.activeElement.tagName,
             start:document.activeElement.selectionStart,end:document.activeElement.selectionEnd})),{tag:"INPUT",start:2,end:5});
           await checkNarrowLayout();

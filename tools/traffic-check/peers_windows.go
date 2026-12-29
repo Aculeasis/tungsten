@@ -69,6 +69,7 @@ func makeProfiles(ctx context.Context, exe string, protocols protocolSet) ([]own
 			closeAll()
 			return nil, nil, fmt.Errorf("%s: %w", proto, err)
 		}
+		closePeer = sync.OnceFunc(closePeer)
 		closers = append(closers, closePeer)
 		name := fmt.Sprintf("%s-%d", prefix, i+1)
 		options := model.DefaultOptions()
@@ -80,7 +81,7 @@ func makeProfiles(ctx context.Context, exe string, protocols protocolSet) ([]own
 			closeAll()
 			return nil, nil, fmt.Errorf("%s: %w", proto, err)
 		}
-		profiles = append(profiles, ownedProfile{name: name, source: parsed.Source, dst: dst, protocol: proto, hits: hits, updates: mock})
+		profiles = append(profiles, ownedProfile{name: name, source: parsed.Source, dst: dst, protocol: proto, hits: hits, updates: mock, closePeer: closePeer})
 	}
 	return profiles, closeAll, nil
 }

@@ -19,14 +19,15 @@ import (
 var errNotFound = model.Problem("profileMissing")
 var errNameTaken = model.Problem("profileNameTaken")
 
-// Name and Source are the persisted document. Imports can replace it under
-// the same ID. Changing a session, a selection or a different profile must
-// not invalidate an open editor.
+// Imports can replace a document under the same ID. Include its fallback
+// link so a stale editor cannot undo a deletion or a metadata-only edit.
 func editableProfile(p model.Profile) model.Profile {
 	h := sha256.New()
 	h.Write([]byte(p.Name))
 	h.Write([]byte{0})
 	h.Write([]byte(p.Source))
+	h.Write([]byte{0})
+	h.Write([]byte(p.FallbackID))
 	p.Revision = hex.EncodeToString(h.Sum(nil))
 	return p
 }
@@ -135,6 +136,11 @@ func (m *Manager) change(id, name, kind string) (any, error) {
 	switch kind {
 	case "delete":
 		d.Profiles = slices.Delete(d.Profiles, i, i+1)
+		for i := range d.Profiles {
+			if d.Profiles[i].FallbackID == id {
+				d.Profiles[i].FallbackID = ""
+			}
+		}
 		if d.Selected == id {
 			d.Selected = ""
 			if len(d.Profiles) > 0 {
@@ -200,6 +206,7 @@ func parseInput(p model.Profile, mode string, backup bool) (model.Profile, error
 			// DNS or networks when switching modes or saving.
 			q, e = profile.ParseEdit(p.Name, p.Source)
 		}
+		q.ID, q.FallbackID = p.ID, p.FallbackID
 	case "form":
 		q, e = profile.Render(p)
 	default:
@@ -211,7 +218,6 @@ func parseInput(p model.Profile, mode string, backup bool) (model.Profile, error
 	if len(q.Source) > model.MaxProfileBytes {
 		return q, model.Problem("documentSize")
 	}
-	q.ID = p.ID
 	if q.Native != "" {
 		if err := validateTransport(q); err != nil {
 			return q, err
@@ -238,20 +244,36 @@ func parseInput(p model.Profile, mode string, backup bool) (model.Profile, error
 	return q, nil
 }
 func (m *Manager) save(req model.Request) (model.Profile, error) {
-	p, e := parseInput(req.Profile, req.Mode, false)
-	if e != nil {
-		return p, e
-	}
-	if err := model.ValidProfileName(p.Name); err != nil {
-		return p, err
-	}
-	d := m.clone()
-	i := indexOf(d, p.ID)
-	if p.ID != "" && i < 0 {
+	p := req.Profile
+	i := indexOf(m.data, p.ID)
+	if i < 0 && (p.ID != "" || req.Mode == "fallback") {
 		return p, errNotFound
 	}
-	if i >= 0 && req.Profile.Revision != editableProfile(d.Profiles[i]).Revision {
+	if i >= 0 && p.Revision != editableProfile(m.data.Profiles[i]).Revision {
 		return p, model.Problem("profileChanged")
+	}
+	if p.FallbackID != "" && (p.FallbackID == p.ID || indexOf(m.data, p.FallbackID) < 0) {
+		return p, model.Problem("invalidFallback")
+	}
+	var e error
+	if req.Mode != "fallback" {
+		p, e = parseInput(p, req.Mode, false)
+		if e != nil {
+			return p, e
+		}
+		if e = model.ValidProfileName(p.Name); e != nil {
+			return p, e
+		}
+	}
+	d := m.clone()
+	if i >= 0 {
+		old := &d.Profiles[i]
+		// Editing the index must work even when a legacy document needs
+		// repair. A form edit can also render back to the original source.
+		if req.Mode == "fallback" || old.Name == p.Name && old.Source == p.Source && old.FallbackID != p.FallbackID {
+			old.FallbackID = p.FallbackID
+			return editableProfile(*old), m.commitIndex(d)
+		}
 	}
 	if j := nameIndex(d, p.Name, p.Kind); j >= 0 && j != i {
 		return p, errNameTaken
@@ -284,7 +306,7 @@ func (m *Manager) save(req model.Request) (model.Profile, error) {
 	}
 	delete(m.problems, p.ID)
 	if active && req.Reconnect {
-		if e = m.activate(prepared, policy, false); e != nil {
+		if e = m.activate(prepared, policy, false, nil); e != nil {
 			return p, model.WrapProblem("changesSaved", e)
 		}
 	}

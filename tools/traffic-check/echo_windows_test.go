@@ -20,6 +20,19 @@ func TestLoopbackEchoServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer server.close()
+	refused, err := net.DialTimeout("tcp4", server.address(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer refused.Close()
+	_ = refused.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := refused.Write([]byte{5, 1, 2}); err != nil {
+		t.Fatal(err)
+	}
+	var response [2]byte
+	if _, err := io.ReadFull(refused, response[:]); err != nil || response != [2]byte{5, 0xff} {
+		t.Fatal("SOCKS authentication method was not rejected explicitly")
+	}
 	connect := func() net.Conn {
 		t.Helper()
 		c, err := net.DialTimeout("tcp4", server.address(), time.Second)

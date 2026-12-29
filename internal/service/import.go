@@ -16,12 +16,12 @@ type importItem struct {
 	backup bool
 }
 
-func expandFiles(files []model.ImportFile) ([]importItem, *model.Settings, error) {
+func expandFiles(files []model.ImportFile) ([]importItem, *storage.BackupSettings, error) {
 	if len(files) > model.MaxProfilesPerImport {
 		return nil, nil, model.Problem("importLimit")
 	}
 	var out []importItem
-	var settings *model.Settings
+	var settings *storage.BackupSettings
 	var size, inputSize int
 	for _, file := range files {
 		inputSize += len(file.Data)
@@ -32,7 +32,7 @@ func expandFiles(files []model.ImportFile) ([]importItem, *model.Settings, error
 		backup := false
 		if strings.EqualFold(filepath.Ext(file.Name), ".zip") {
 			var e error
-			var s *model.Settings
+			var s *storage.BackupSettings
 			batch, s, e = storage.Unpack(file.Data)
 			if e != nil {
 				return nil, nil, e
@@ -80,19 +80,21 @@ func (r *importReport) add(m model.ImportMessage) {
 }
 
 func (m *Manager) importProfiles(req model.Request) (any, error) {
-	items, settings, err := expandFiles(req.Files)
+	items, backup, err := expandFiles(req.Files)
 	if err != nil {
 		return nil, err
 	}
 	if !slices.Contains([]string{"", "skip", "keep", "replace"}, req.Conflict) {
 		return nil, model.Problem("importConflict")
 	}
-	conflicts := model.Conflict{Settings: settings != nil}
+	conflicts := model.Conflict{Settings: backup != nil}
 	var result importReport
 	d := m.clone()
 	names := indexNames(d.Profiles)
 	backupIDs := make(map[string]string)
-	written := make(map[int]bool)
+	// Each written document remembers its final backup path, or "" for a
+	// standalone import. A later replacement must not inherit earlier links.
+	written := make(map[int]string)
 	var order []int
 	for pos, item := range items {
 		var name string
@@ -126,7 +128,9 @@ func (m *Manager) importProfiles(req model.Request) (any, error) {
 				conflicts.Names = append(conflicts.Names, label)
 				continue
 			case "skip":
-				if item.backup {
+				// A standalone file added earlier in this batch is not
+				// the existing local target the backup refers to.
+				if _, added := written[i]; item.backup && !added {
 					backupIDs[item.Name] = d.Profiles[i].ID
 				}
 				result.add(model.ImportMessage{Label: label, Code: "importSkipped"})
@@ -136,13 +140,13 @@ func (m *Manager) importProfiles(req model.Request) (any, error) {
 				exists = false
 			case "replace":
 				if m.sessions[d.Profiles[i].ID] != nil {
-					if req.Restore && item.backup && slices.Contains(settings.AutoProfiles, item.Name) {
+					if req.Restore && item.backup && slices.Contains(backup.AutoProfiles, item.Name) {
 						return nil, model.Problem("profileActive", label)
 					}
 					result.add(model.ImportMessage{Label: label, Code: "importActive"})
 					continue
 				}
-				if written[i] {
+				if _, ok := written[i]; ok {
 					result.add(model.ImportMessage{Label: label, Code: "importReplaced"})
 				}
 			}
@@ -163,22 +167,39 @@ func (m *Manager) importProfiles(req model.Request) (any, error) {
 		if fallbackName {
 			result.add(model.ImportMessage{Label: model.ProfileLabel(p.Name, p.Kind), Code: "importRenamed"})
 		}
-		if item.backup {
-			backupIDs[item.Name] = p.ID
-		}
 		if d.Selected == "" {
 			d.Selected = p.ID
 		}
-		if !written[i] {
-			written[i] = true
+		if previous, ok := written[i]; !ok {
 			order = append(order, i)
+		} else if previous != "" {
+			delete(backupIDs, previous)
+		}
+		if item.backup {
+			backupIDs[item.Name] = p.ID
+			written[i] = item.Name
+		} else {
+			written[i] = ""
 		}
 	}
 	if req.Conflict == "" && (conflicts.Settings || len(conflicts.Names) > 0) {
 		return conflicts, nil
 	}
-	if req.Restore && settings != nil {
-		if err := restoreSettings(&d, *settings, backupIDs); err != nil {
+	// Resolve links only after all conflicts have been settled. A skipped
+	// document can be a target, but must keep its own local settings.
+	if backup != nil {
+		for i, path := range written {
+			if target := backup.Fallbacks[path]; target != "" {
+				id := backupIDs[target]
+				if id == "" || id == d.Profiles[i].ID {
+					return nil, model.Problem("archiveFallback")
+				}
+				d.Profiles[i].FallbackID = id
+			}
+		}
+	}
+	if req.Restore && backup != nil {
+		if err := restoreSettings(&d, *backup.Settings, backupIDs); err != nil {
 			return nil, err
 		}
 		result.Restored = true

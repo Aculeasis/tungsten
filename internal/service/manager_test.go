@@ -61,7 +61,7 @@ func testManager(t *testing.T, dir string, offline bool) *Manager {
 		return &dummyCapture{done: make(chan struct{})}, nil
 	}
 	m.open = func(context.Context, model.Profile) (runtime, error) {
-		return &dummyEngine{snap: engine.Snapshot{State: "ready", Since: time.Now().Unix()}}, nil
+		return &dummyEngine{snap: engine.Snapshot{State: "ready", Since: time.Now()}}, nil
 	}
 	t.Cleanup(m.Close)
 	return m

@@ -20,8 +20,9 @@ import (
 func main() {
 	confirmed := flag.Bool("confirm-isolated-disposable-vm", false, "подтверждаю изолированную одноразовую Windows 11 ВМ со свежей службой")
 	xray := flag.Bool("xray", false, "проверить пять профилей Xray с разными транспортами")
+	failover := flag.Bool("failover", false, "проверить резервное переключение при потере связи с локальными серверами")
 	flag.Parse()
-	if !*confirmed || flag.NArg() != 0 {
+	if !*confirmed || flag.NArg() != 0 || *xray && *failover {
 		fmt.Fprintln(os.Stderr, "Проба не запущена. Прочитайте README и подтвердите изолированную ВМ явным флагом.")
 		os.Exit(2)
 	}
@@ -39,7 +40,12 @@ func main() {
 	}
 	interrupt, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	ctx, cancel := context.WithTimeout(interrupt, 2*time.Minute)
+	timeout := 2 * time.Minute
+	if *failover {
+		// Plain WireGuard uses its full handshake retry interval.
+		timeout = 6 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(interrupt, timeout)
 	defer cancel()
 	// Cleanup must still be able to remove the test profiles on interrupt.
 	do := ipc.Remote(context.Background(), false)
@@ -50,13 +56,20 @@ func main() {
 	protocols := mixedProtocols
 	if *xray {
 		protocols = xrayProtocols
+	} else if *failover {
+		// The control stream stays idle during WireGuard's retry sequence.
+		protocols[0] = "socks5"
 	}
 	profiles, closePeers, err := makeProfiles(ctx, exe, protocols)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Локальный сервер недоступен:", err)
 		os.Exit(1)
 	}
-	err = run(ctx, do, profiles, dialProbe, ipc.DialUpdate)
+	if *failover {
+		err = runFailover(ctx, do, profiles, dialProbe)
+	} else {
+		err = run(ctx, do, profiles, dialProbe, ipc.DialUpdate)
+	}
 	closePeers()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

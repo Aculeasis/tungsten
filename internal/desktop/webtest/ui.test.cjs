@@ -1622,9 +1622,150 @@ test("missing failure option inherits direct in the card and the form",async () 
   assert.match(h.doc.querySelector("#profile-details").textContent,/При обрыве связиПо умолчанию \(Напрямую\)/);
   h.byText("Изменить").dispatch("click"); await h.settle();
   h.byText("Раздельное туннелирование").dispatch("click");
+  assert.doesNotMatch(h.doc.querySelector("#profile-content").textContent,/При обрыве связи|Резервный профиль/);
+  h.byText("Дополнительно").click();
   const field=h.doc.querySelectorAll("label").find(n=>n.textContent==="При обрыве связи");
   assert.equal(field.parent.querySelector("select").value,"inherit");
   assert.equal(h.doc.querySelector("#editor-save").disabled,true);
+});
+
+test("card sections and fields match the editor tabs for each protocol and language",async () => {
+  for (const language of ["en","ru"]) for (const kind of ["wg","awg","xray","socks5"]) {
+    const h=harness("settings",kind,{language,bypassLan:true});
+    const tr=strings[language];
+    h.state.profiles[0].hasScripts=true;
+    Object.assign(h.profile.fields,{DNS:"192.0.2.53",ListenPort:"55777",PersistentKeepalive:"25",
+      Protocol:"vless",Network:"splithttp",Security:"reality",Jc:"0",RandomTrailers:"false",
+      HeaderProtectionKey:"hidden-value",Path:"hidden-value",Host:"hidden-value",ShortID:"hidden-value",
+      PublicKey:"hidden-value",PrivateKey:"hidden-value",PreUp:"hidden-value",Username:"hidden-value",UUID:"hidden-value"});
+    await h.settle();
+    h.intervals[0](); await h.settle();
+    const card=h.doc.querySelector("#profile-details");
+    const headings=card.querySelectorAll(".section-title").map(el=>el.textContent);
+    const groups=card.querySelectorAll(".details-grid").map(el=>el.textContent);
+    const wireguard=kind==="wg" || kind==="awg";
+    const order=["remote","local","split",...(wireguard ? ["dpi"] : kind==="xray" ? ["transport"] : []),"profileAdvanced"];
+    assert.deepEqual(headings,order.map(k=>tr[k]));
+    assert.equal(groups.length,order.length);
+    assert.doesNotMatch(card.textContent,/hidden-value/);
+    assert.ok(groups[0].includes(h.state.profiles[0].endpoint));
+    assert.ok(groups[1].includes("192.0.2.53") && groups[1].includes(tr.scripts));
+    assert.equal(groups[1].includes("55777"),wireguard);
+    assert.ok(groups[2].includes(tr.bypass+tr.inherit+" ("+tr.on+")"));
+    assert.ok(!groups[2].includes(tr.failure) && !groups[2].includes(tr.fallbackProfile));
+    assert.ok(groups.at(-1).startsWith(tr.failure) && groups.at(-1).endsWith(tr.fallbackProfile+tr.noFallback));
+    if (wireguard) {
+      assert.ok(groups[0].includes(tr.keepalive+"25"));
+      assert.ok(groups[1].includes("192.0.2.2/32") && groups[1].includes("MTU"));
+      assert.ok(groups[3].includes(tr.junk+tr.configured) && groups[3].includes(tr.awgAdvanced+tr.configured));
+    } else if (kind==="xray") {
+      assert.ok(groups[0].includes("VLESS"));
+      assert.equal(groups[3],tr.transportType+"XHTTP"+tr.transportSecurity+"REALITY");
+    }
+    h.byText(tr.edit).click(); await h.settle();
+    assert.deepEqual(h.doc.querySelector(".subtabs").children.map(el=>el.textContent),headings);
+  }
+});
+
+test("all profile editors keep fallback IDs across form and text previews and allow cycles",async () => {
+  for (const kind of ["wg","awg","socks5","xray"]) {
+    const h=harness("settings",kind,{language:"en"});
+    await h.settle();
+    h.state.profiles.push(
+      {id:"two",name:"Backup",kind:"wg",state:"off",fallbackId:"one"},
+      {id:"three",name:"Backup",kind:"socks5",state:"connected",active:true}
+    );
+    h.intervals[0](); await h.settle();
+    const real=h.window.wt;
+    h.window.wt=async (method,params)=>method==="preview" ? structuredClone(params.profile) : real(method,params);
+    h.byText("Edit").click(); await h.settle();
+    const advanced=()=>h.doc.querySelector(".subtabs").children.at(-1);
+    const fallback=()=>h.doc.querySelector("#fallback-profile");
+    assert.equal(advanced().textContent,"Advanced");
+    advanced().click();
+    assert.deepEqual(fallback().children.map(o=>[o.value,o.textContent]),[
+      ["","None"],["two","Backup · WG"],["three","Backup · SOCKS5"]
+    ]);
+    assert.equal(fallback().value,"");
+    fallback().value="three"; fallback().dispatch("change");
+    assert.equal(h.doc.querySelector("#editor-save").disabled,false);
+    fallback().value=""; fallback().dispatch("change");
+    assert.equal(h.doc.querySelector("#editor-save").disabled,true);
+    fallback().value="two"; fallback().dispatch("change");
+    fallback().focus();
+    h.state.profiles.push({id:"four",name:"Imported",kind:"awg",state:"off"});
+    h.intervals[0](); await h.settle();
+    assert.ok(fallback()===h.doc.activeElement && fallback().value==="two");
+    assert.equal(fallback().children.at(-1).textContent,"Imported · AWG");
+    h.byText("Edit text").click(); await h.settle();
+    assert.equal(h.doc.querySelector(".editor").value,h.profile.source);
+    h.byText("Edit").click(); await h.settle();
+    assert.equal(fallback().value,"two");
+    h.byText("Save and close").click(); await h.settle();
+    assert.equal(h.calls.find(([m])=>m==="save")[1].profile.fallbackId,"two");
+  }
+});
+
+test("clearing only a fallback link skips reconnect and preserves the original source",async () => {
+  const h=harness("settings","wg",{language:"en",confirmReconnect:true});
+  await h.settle();
+  Object.assign(h.state.profiles[0],{fallbackId:"two",state:"connected",active:true});
+  h.state.profiles.push({id:"two",name:"Backup",kind:"wg",state:"off"});
+  h.profile.fallbackId="two";
+  h.profile.revision="original";
+  h.intervals[0](); await h.settle();
+  const original=h.window.wt;
+  h.window.wt=async (method,params)=>{
+    if (method!=="preview") return original(method,params);
+    if (params.mode==="form") return {...params.profile,source:"# formatted\n"+params.profile.source};
+    return structuredClone(params.profile);
+  };
+  h.byText("Edit").click(); await h.settle();
+  h.byText("Edit text").click(); await h.settle();
+  h.byText("Edit").click(); await h.settle();
+  h.doc.querySelector(".subtabs").children.at(-1).click();
+  const fallback=h.doc.querySelector("#fallback-profile");
+  assert.equal(fallback.value,"two");
+  fallback.value=""; fallback.dispatch("change");
+  h.byText("Edit text").click(); await h.settle();
+  h.byText("Edit").click(); await h.settle();
+  assert.equal(h.doc.querySelector("#editor-save").disabled,false);
+  h.byText("Save and close").click(); await h.settle();
+  const saved=h.calls.find(([m])=>m==="save")[1];
+  assert.deepEqual(saved,{mode:"fallback",profile:{id:"one",revision:"original",fallbackId:""}});
+});
+
+test("Ctrl+S after undoing a fallback selection leaves the connection alone",async () => {
+  const h=harness("settings","wg",{language:"en",confirmReconnect:false});
+  await h.settle();
+  Object.assign(h.state.profiles[0],{state:"connected",active:true});
+  h.state.profiles.push({id:"two",name:"Backup",kind:"wg",state:"off"});
+  h.intervals[0](); await h.settle();
+  h.byText("Edit").click(); await h.settle();
+  h.doc.querySelector(".subtabs").children.at(-1).click();
+  const fallback=h.doc.querySelector("#fallback-profile");
+  fallback.value="two"; fallback.dispatch("change");
+  fallback.value=""; fallback.dispatch("change");
+  assert.equal(h.doc.querySelector("#editor-save").disabled,true);
+  h.doc.documentElement.dispatch("keydown",{key:"s",ctrlKey:true}); await h.settle();
+  assert.ok(!h.calls.some(([m])=>m==="preview" || m==="save"));
+});
+
+test("fallback card follows a renamed target and text edits preserve the saved link",async () => {
+  const h=harness("settings","wg",{language:"en"});
+  await h.settle();
+  h.state.profiles[0].fallbackId=h.profile.fallbackId="two";
+  h.state.profiles.push({id:"two",name:"Backup",kind:"xray",state:"off"});
+  h.intervals[0](); await h.settle();
+  assert.match(h.doc.querySelector("#profile-details").textContent,/Fallback profileBackup · Xray/);
+  h.state.profiles[1].name="Office";
+  h.intervals[0](); await h.settle();
+  assert.match(h.doc.querySelector("#profile-details").textContent,/Fallback profileOffice · Xray/);
+  h.byText("Edit text").click(); await h.settle();
+  const input=h.doc.querySelector(".editor");
+  input.value+="# changed"; input.dispatch("input");
+  h.byText("Save and close").click(); await h.settle();
+  assert.equal(h.calls.find(([m])=>m==="save")[1].profile.fallbackId,"two");
 });
 
 test("opening split and DPI does not modify nullable rules",async () => {
@@ -1648,7 +1789,7 @@ for (const kind of ["wg","awg"]) test(`${kind} hides unused controls and retains
   assert.match(card,/Мусорные пакетыНе настроено/);
   h.byText("Изменить").dispatch("click"); await h.settle();
   assert.deepEqual(h.doc.querySelector(".subtabs").children.map(b=>b.textContent),
-    ["Удалённый сервер","Локальный интерфейс","Раздельное туннелирование","Защита DPI"]);
+    ["Удалённый сервер","Локальный интерфейс","Раздельное туннелирование","Защита DPI","Дополнительно"]);
   h.byText("Локальный интерфейс").dispatch("click");
   assert.ok(!h.doc.querySelectorAll("label").some(n=>n.textContent==="Table"));
   h.byText("Защита DPI").dispatch("click");
@@ -2059,6 +2200,24 @@ test("delete confirmation identifies the profile type",async () => {
   }
 });
 
+test("removing a fallback target warns even if ordinary confirmations are disabled",async () => {
+  for (const language of ["ru","en"]) {
+    const h=harness("settings","socks5",{language,confirmDelete:false});
+    await h.settle();
+    for (const id of ["two","three"]) h.state.profiles.push({id,name:id,kind:"wg",state:"off",fallbackId:"one"});
+    h.intervals[0](); await h.settle();
+    const remove=()=>h.byText(strings[language].remove).click();
+    remove(); await h.settle();
+    assert.match(h.doc.querySelector(".dialog").textContent,/Example · SOCKS5/);
+    assert.equal(h.doc.querySelector(".warn").textContent,strings[language].deleteFallback.replace("%d","2"));
+    h.byText(strings[language].cancel).click(); await h.settle();
+    assert.ok(!h.calls.some(([m])=>m==="delete"));
+    remove(); await h.settle();
+    h.byText(strings[language].yes).click(); await h.settle();
+    assert.deepEqual(h.calls.filter(([m])=>m==="delete"),[["delete",{id:"one"}]]);
+  }
+});
+
 test("new SOCKS5 name can match another type",async () => {
   const h=harness("settings","xray",{language:"en"});
   h.state.profiles[0].name="SOCKS5";
@@ -2301,7 +2460,7 @@ test("quality tooltips show only observed data and preserve idle values in both 
 async function xrayForm(h) {
   await h.settle();
   h.byText("Edit").click(); await h.settle();
-  h.byText("Advanced parameters").click();
+  h.byText("Transport").click();
   const control=name=>h.doc.querySelector("#profile-content").querySelectorAll("label")
     .find(el=>el.textContent===name)?.parent.querySelector("select,input");
   function edit(name,value) {
@@ -2321,16 +2480,16 @@ test("Xray selectors use the configured section and keep unsaved controls per mo
     reality:{ServerName:"other.example",Fingerprint:"firefox",PublicKey:"synthetic"}
   };
   const {control,edit}=await xrayForm(h);
-  const xhttpChoices=()=>control("Transport").children.filter(item=>item.textContent==="XHTTP").map(item=>item.value);
+  const xhttpChoices=()=>control("Transport type").children.filter(item=>item.textContent==="XHTTP").map(item=>item.value);
   assert.deepEqual(xhttpChoices(),["splithttp"]);
   assert.equal(control("Path").value,"/x");
-  edit("Transport","ws");
+  edit("Transport type","ws");
   assert.equal(control("Path").value,"/ws");
   assert.equal(control("Host").value,"ws.example");
-  edit("Transport","httpupgrade");
+  edit("Transport type","httpupgrade");
   assert.equal(control("Host").value,"");
   assert.deepEqual(xhttpChoices(),["splithttp"]);
-  edit("Transport","splithttp");
+  edit("Transport type","splithttp");
   edit("Security","none");
   edit("Security","tls");
   assert.equal(control("ALPN").value,"h2");
@@ -2349,13 +2508,13 @@ test("Xray selectors use the configured section and keep unsaved controls per mo
   edit("Security","reality");
   assert.equal(control("ShortID").value,"abcd");
   edit("Security","tls");
-  edit("Transport","ws");
+  edit("Transport type","ws");
   edit("Host","");
   edit("Path","/x");
-  edit("Transport","grpc");
+  edit("Transport type","grpc");
   assert.equal(control("ServiceName").value,"demo");
   edit("ServiceName","unsaved");
-  edit("Transport","ws");
+  edit("Transport type","ws");
   assert.equal(control("Path").value,"/x");
   assert.equal(control("Host").value,"");
   assert.ok(!h.calls.some(([method])=>method==="preview"));
@@ -2373,24 +2532,24 @@ test("Xray reload replaces inactive drafts and new sections inherit shared contr
   h.profile.fields={Protocol:"vless",Network:"ws",Host:"front.example",Path:"/socket"};
   h.profile.sections={xhttp:{Path:"/first"}};
   const {control,edit}=await xrayForm(h);
-  assert.ok(!control("Transport").children.some(item=>item.value==="splithttp"));
-  edit("Transport","xhttp");
+  assert.ok(!control("Transport type").children.some(item=>item.value==="splithttp"));
+  edit("Transport type","xhttp");
   assert.equal(control("Host").value,"");
   edit("Path","/edited");
-  edit("Transport","ws");
-  edit("Transport","xhttp");
+  edit("Transport type","ws");
+  edit("Transport type","xhttp");
   assert.equal(control("Path").value,"/edited");
-  edit("Transport","grpc");
+  edit("Transport type","grpc");
   h.profile.sections.xhttp.Path="/reloaded";
   h.doc.querySelector("#editor-reload").click(); await h.settle();
-  edit("Transport","xhttp");
+  edit("Transport type","xhttp");
   assert.equal(control("Path").value,"/reloaded");
-  edit("Transport","httpupgrade");
+  edit("Transport type","httpupgrade");
   assert.equal(control("Path").value,"/reloaded");
   h.byText("Edit text").click(); await h.settle();
   h.profile.sections.xhttp.Path="/preview";
   h.byText("Edit").click(); await h.settle();
-  edit("Transport","xhttp");
+  edit("Transport type","xhttp");
   assert.equal(control("Path").value,"/preview");
 });
 
@@ -2399,11 +2558,11 @@ test("switching TLS to Reality drops a hidden edited ALPN",async () => {
   Object.assign(h.profile,{id:"",kind:"xray",source:"",fields:{Protocol:"vless",Security:"tls",ALPN:"h2"}});
   h.state.profiles[0].kind="xray";
   h.byText("Изменить").dispatch("click"); await h.settle();
-  h.byText("Дополнительные параметры").dispatch("click"); await h.settle();
+  h.byText("Транспорт").dispatch("click"); await h.settle();
   const label=h.doc.querySelectorAll("label").find(n=>n.textContent==="ALPN");
   assert.ok(label);
   const alpn=label.parent.querySelector("input"); alpn.value="h2,http/1.1"; alpn.dispatch("input");
-  const security=h.doc.querySelectorAll("label").find(n=>n.textContent==="Security");
+  const security=h.doc.querySelectorAll("label").find(n=>n.textContent===strings.ru.transportSecurity);
   const select=security.parent.querySelector("select"); select.value="reality"; select.dispatch("change");
   await h.settle();
   h.byText("Сохранить и закрыть").dispatch("click"); await h.settle();
@@ -2412,26 +2571,45 @@ test("switching TLS to Reality drops a hidden edited ALPN",async () => {
   assert.equal(saved.ALPN,undefined);
 });
 
-test("script permission can be cancelled and revoked only with the service online",async () => {
+test("script permissions stay off the card and apply only to saved scripts",async () => {
   for (const language of ["ru","en"]) {
     const h=harness("settings"); await h.settle();
     h.state.settings.language=language;
     Object.assign(h.state.profiles[0],{hasScripts:true,approved:true});
     h.intervals[0](); await h.settle();
-    const revoke=language==="ru" ? "Отозвать разрешение" : "Revoke permission";
-    h.byText(revoke).dispatch("click"); await h.settle();
-    h.byText(language==="ru" ? "Отмена" : "Cancel").dispatch("click"); await h.settle();
+    const tr=strings[language];
+    const card=h.doc.querySelector("#profile-details");
+    assert.ok(card.textContent.includes(tr.scripts+tr.approvedLabel));
+    assert.equal(card.querySelector(".btn"),null);
+    h.byText(tr.edit).click(); await h.settle();
+    h.doc.querySelector(".subtabs").children[1].click();
+    const permission=h.doc.querySelector("#script-permission");
+    assert.ok(permission.checked);
+    const draft=h.doc.querySelector(".scroll").querySelector("input");
+    draft.value="192.0.2.6/32"; draft.dispatch("input");
+    permission.checked=false; permission.dispatch("change"); await h.settle();
+    h.byText(tr.cancel).click(); await h.settle();
     assert.ok(!h.calls.some(([m])=>m==="revoke"));
-    assert.equal(h.state.profiles[0].approved,true);
-    h.byText(revoke).dispatch("click"); await h.settle();
-    h.doc.querySelector("#overlay").querySelectorAll("button").find(b=>b.textContent===revoke).dispatch("click"); await h.settle();
+    assert.ok(permission.checked && h.state.profiles[0].approved);
+    permission.checked=false; permission.dispatch("change"); await h.settle();
+    h.doc.querySelector("#overlay").querySelectorAll("button").find(b=>b.textContent===tr.yes).click(); await h.settle();
     assert.deepEqual(h.calls.find(([m])=>m==="revoke")[1],{id:"one"});
     assert.equal(h.state.profiles[0].approved,false);
-    h.state.online=false; h.intervals[0](); await h.settle();
-    assert.equal(h.byText(revoke),undefined);
-    assert.equal(h.byText(language==="ru" ? "Разрешить скрипты" : "Approve scripts"),undefined);
-    assert.match(h.doc.querySelector("#profile-details").textContent,
-      language==="ru" ? /Управление разрешениями доступно только/ : /Permission management requires/);
+    assert.ok(!permission.checked && draft.isConnected && draft.value==="192.0.2.6/32");
+    permission.checked=true; permission.dispatch("change"); await h.settle();
+    h.byText(tr.cancel).click(); await h.settle();
+    assert.ok(!permission.checked && !h.calls.some(([m])=>m==="approve" || m==="save"));
+    const profiles=h.state.profiles;
+    Object.assign(h.state,{online:false,profiles:[]});
+    h.intervals[0](); await h.settle();
+    assert.ok(!permission.isConnected);
+    assert.equal(h.doc.querySelector("#script-permission"),null);
+    const content=h.doc.querySelector("#profile-content");
+    assert.ok(content.textContent.includes(tr.scriptOffline) && !content.textContent.includes("undefined"));
+    Object.assign(h.state,{online:true,profiles});
+    h.intervals[0](); await h.settle();
+    assert.ok(h.doc.querySelector("#script-permission") && !content.textContent.includes(tr.scriptOffline));
+    assert.ok(draft.isConnected && draft.value==="192.0.2.6/32");
   }
 });
 

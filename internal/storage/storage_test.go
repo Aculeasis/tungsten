@@ -409,7 +409,7 @@ func TestArchiveAutoProfilesMustReferToDistinctDocuments(t *testing.T) {
 	for _, list := range [][]string{{file, file}, {"profiles/wg/Absent.conf"}, {settingsFile}, {""}} {
 		s := model.DefaultSettings()
 		s.AutoProfiles = list
-		data, err := json.Marshal(archiveSettings{formatVersion, &s})
+		data, err := json.Marshal(BackupSettings{Version: formatVersion, Settings: &s})
 		if err != nil {
 			t.Fatal(err)
 		}

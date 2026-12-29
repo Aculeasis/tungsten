@@ -78,7 +78,7 @@ func TestMigrateSavedNetworksAndOutageMode(t *testing.T) {
 			t.Fatal("global destinations missing from saved index", err)
 		}
 		settings.Rules.Nets = []string{}
-		body, err := json.Marshal(archiveSettings{1, &settings})
+		body, err := json.Marshal(BackupSettings{Version: 1, Settings: &settings})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -138,10 +138,11 @@ func TestPortableProfileRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, settings, err := Unpack(archive)
-	if err != nil || settings == nil || len(files) != len(sources) || len(settings.AutoProfiles) != len(sources) {
+	files, backup, err := Unpack(archive)
+	if err != nil || backup == nil || len(files) != len(sources) || len(backup.AutoProfiles) != len(sources) {
 		t.Fatal("portable archive", err)
 	}
+	settings := backup.Settings
 	if settings.Encryption || settings.Startup != "off" || settings.Launch || settings.ConnectOnLaunch {
 		t.Fatal("unsafe settings restored")
 	}

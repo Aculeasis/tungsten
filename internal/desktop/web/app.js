@@ -141,8 +141,9 @@
     });
     try {return await activeDialog;} finally {activeDialog=null;}
   }
-  const confirm = async (title, message, danger = false, details = "") => (await modal(title, node("div", {},
-    node("p", {text:t(message)}), details ? node("p", {text:details}) : null), [
+  const confirm = async (title, message, danger = false, details = "", warning = "") => (await modal(title, node("div", {},
+    node("p", {text:t(message)}), details ? node("p", {text:details}) : null,
+    warning ? node("p",{class:"note warn",text:warning}) : null), [
     {label:"cancel",value:false}, {label:"yes",value:true,primary:!danger,danger}
   ])) === true;
   function frame() {
@@ -426,7 +427,7 @@
     ["profiles","profile"],["general","settings"],["network","network"],["security","shield"],["service","server"],["advanced","advanced"],["logs","log"],["about","info"]
   ];
   let settingsBody, page = "profiles", openedId = "", editor = null, editorMode = "form", editTab = "remote", baseline = "", importPage = false;
-  let savingEditor=false, switchingEditor=false;
+  let savingEditor=false, switchingEditor=false, savedSource="", savedFallback="";
   const clone = obj => JSON.parse(JSON.stringify(obj));
   let cardInfo=null, cardLoading="", cardRequest=0;
   function forgetCard() {cardInfo=null; cardLoading=""; cardRequest++;}
@@ -436,14 +437,21 @@
     cardLoading=id;
     call("read",{id}).then(p => {
       if (request !== cardRequest || openedId !== id) return;
-      const f=p.fields || {};
-      const visible=["DNS","MTU","Jc","Jmin","Jmax","S1","S2","S3","S4","H1","H2","H3","H4"];
-      const values={};
-      for (const key of visible) values[key]=f[key] || "";
-      values.awgConfigured=awgAdvancedKeys.some(k => !!f[k]);
+      const f=p.fields || {}, pSummary=summary(id);
+      // The card only retains a small, non-secret summary of the document.
+      const values={DNS:f.DNS || ""};
+      if (["wg","awg"].includes(pSummary?.kind)) {
+        for (const key of ["Address","MTU","ListenPort","PersistentKeepalive"]) values[key]=f[key] || "";
+        for (const [label,,keys] of dpiGroups) values[label]=dpiConfigured(f,keys);
+      } else if (pSummary?.kind==="xray") {
+        for (const key of ["Protocol","Network","Security"]) {
+          const value=key==="Network" && f[key]==="splithttp" ? "xhttp" : f[key];
+          values[key]=choices[key].find(([id])=>id===value)?.[1];
+        }
+      }
       cardInfo={id,values,options:clone(p.options || defaultOptions()),warnings:(p.warnings || []).slice(0,20),expanded:new Set()};
       cardLoading="";
-      const content=$("#profile-content"), pSummary=summary(id);
+      const content=$("#profile-content");
       if (content && pSummary && !editor && !importPage && page === "profiles") {
         const scroll=$("#profile-details")?.scrollTop || 0;
         drawCard(content,pSummary);
@@ -484,7 +492,7 @@
   }
   const note = (text, type = "") => node("div",{class:"note " + type, text:t(text)});
   function sectionHeader(label, ico) {
-    const iconsFor = {connection:"server",dpi:"shield",split:"split",scripts:"terminal",allowedApps:"local",
+    const iconsFor = {scripts:"terminal",allowedApps:"local",
       excludeApps:"local",allowedNets:"network",excludeNets:"network"};
     return node("h2",{class:"section-title"},icon(ico || iconsFor[label] || "info",19),node("span",{text:t(label)}));
   }
@@ -510,7 +518,7 @@
     if (answer === true) return await saveEditor();
     return answer === false;
   }
-  function clearEditor() { editorRequest++; editor = null; baseline = ""; editorMode = "form"; editTab = "remote"; }
+  function clearEditor() { editorRequest++; editor = null; baseline = savedSource = savedFallback = ""; editorMode = "form"; editTab = "remote"; }
   async function navigate(next, params = {}) {
     if (!sections.some(([key]) => key === next)) next = "profiles";
     if (!await mayLeaveEditor()) return;
@@ -678,9 +686,13 @@
     const list = $("#profile-list");
     if (!list) return;
     updateMoveButtons();
+    if (editor && editTab==="local") updateScriptAccess();
     const sig = JSON.stringify([profiles().map(p => [p.id,p.name,p.kind]),importPage,language]);
     if (list.dataset.signature === sig) {updateDots(); return;}
     list.dataset.signature = sig;
+    // A profile may have been imported from the panel during an edit.
+    const fallback=$("#fallback-profile");
+    if (editor && fallback) fillFallbacks(fallback);
     list.classList.toggle("can-reorder",profiles().length>1);
     replace(list,node("div",{class:"list-heading"},icon("brand",20),t("profiles")),
       profiles().map(p => node("button",{type:"button",class:"profile-row" + (!importPage && p.id === openedId ? " selected" : ""),
@@ -773,6 +785,14 @@
   function cardRow(label,value,key=label) {
     return [help.describe(key,node("span",{class:"muted",text:t(label)})),node("span",{text:value || "—"})];
   }
+  // Both views use the same section names, icons and protocol-specific order.
+  function profileSections(kind) {
+    const sections=[["remote","server"],["local","local"],["split","split"]];
+    if (["wg","awg"].includes(kind)) sections.push(["dpi","shield"]);
+    else if (kind==="xray") sections.push(["transport","network"]);
+    sections.push(["profileAdvanced","advanced"]);
+    return sections;
+  }
   function updatePacketSizes(p,group=$("#packet-sizes")) {
     if (!group || !p || group.dataset.profile!==p.id) return;
     const liveWG=["wg","awg"].includes(p.liveKind || p.kind);
@@ -808,32 +828,36 @@
     if (info && ["wg","awg"].includes(p.kind)) sizes.dataset.mtu=f.MTU;
     updatePacketSizes(p,sizes);
     const grid=(...rows) => node("div",{class:"details-grid"},rows);
-    const configured=(...keys) => keys.some(k => !!f[k] && f[k] !== "0" && f[k] !== "false") ? t("configured") : t("notConfigured");
-    const bypass=o.bypassLan === "inherit" ? !!state.settings.bypassLan : o.bypassLan === "on";
+    const bypass=o.bypassLan && o.bypassLan!=="inherit" ? t(o.bypassLan==="on" ? "on" : "disabled") :
+      t("inherit")+" ("+t(state.settings.bypassLan ? "on" : "disabled")+")";
     const failure=o.onFailure && o.onFailure!=="inherit" ? t(o.onFailure) : t("inherit")+" ("+t(state.settings.onFailure)+")";
     const ruleSource=(info ? o.local : p.local) ? t("profileOn") : state.settings.global ? t("globalOn") : t("disabled");
+    const groups={
+      remote:()=>grid(row("protocol",p.kind==="xray" ? f.Protocol : sectionName(p.kind),p.kind==="xray" ? "Protocol" : "protocol"),
+        p.savedEndpoint != null ? [row("savedServer",p.savedEndpoint),row("activeServer",p.endpoint)] : row("endpoint",p.endpoint),
+        f.PersistentKeepalive ? row("keepalive",f.PersistentKeepalive,"PersistentKeepalive") : null),
+      local:()=>[grid(
+        f.Address ? row("address",f.Address,"Address") : null,
+        row("dns",f.DNS,"DNS"),sizes,
+        f.ListenPort ? row("listenPort",f.ListenPort,"ListenPort") : null,
+        p.hasScripts ? row("scripts",t(p.approved ? "approvedLabel" : "approvalRequired")) : null),
+        p.hasScripts && !state.online ? note("scriptOffline","warn") : null],
+      split:()=>grid(row("ruleStatus",ruleSource),
+        ruleSummary(info,"applications","allowedApps","excludeApps",rules.apps || [],rules.excludeApps || []),
+        ruleSummary(info,"networks","allowedNets","excludeNets",rules.nets || [],rules.excludeNets || []),
+        row("bypass",info ? bypass : "—")),
+      dpi:()=>grid(dpiGroups.map(([label])=>row(label,info ? t(f[label] ? "configured" : "notConfigured") : "—"))),
+      transport:()=>grid(row(labels.Network,f.Network,"Network"),row(labels.Security,f.Security,"Security")),
+      profileAdvanced:()=>grid(
+        row("failure",info ? failure : "—"),
+        row("fallbackProfile",p.fallbackId ? profileText(summary(p.fallbackId)) || t("error.profileMissing") : t("noFallback")))
+    };
     const details = node("div",{class:"scroll",id:"profile-details"},
       node("div",{class:"card-title"},node("h1",{text:p.name}),
         node("span",{class:"status-chip"},dot(p),statusText(p))),
-      sectionHeader("connection"),
-      grid(row("protocol",sectionName(p.kind)),
-        p.savedEndpoint != null ? [row("savedServer",p.savedEndpoint),row("activeServer",p.endpoint)] : row("endpoint",p.endpoint),
-        row("dns",f.DNS,"DNS"),
-        sizes,row("bypass",t(bypass ? "on" : "disabled"))),
-      ["wg","awg"].includes(p.kind) ? [sectionHeader("dpi"),grid(
-        row("junk",configured("Jc","Jmin","Jmax")),
-        row("headers",configured("S1","S2","S3","S4","H1","H2","H3","H4")),
-        row("awgAdvanced",t(f.awgConfigured ? "configured" : "notConfigured"))
-      )] : null,
-      sectionHeader("split"),
-      grid(row("ruleStatus",ruleSource),
-        ruleSummary(info,"applications","allowedApps","excludeApps",rules.apps || [],rules.excludeApps || []),
-        ruleSummary(info,"networks","allowedNets","excludeNets",rules.nets || [],rules.excludeNets || []),
-        row("failure",info ? failure : "—")),
-      p.hasScripts ? [sectionHeader("scripts"),grid(row("scripts",t(p.approved ? "approvedLabel" : "approvalRequired"))),
-        !state.online ? note("scriptOffline","warn") : null] : null,
-      p.changed ? note("changed","warn") : null,
       p.error ? node("div",{class:"note error",text:p.error}) : null,
+      p.changed ? note("changed","warn") : null,
+      profileSections(p.kind).map(([key,ico])=>[sectionHeader(key,ico),groups[key]()]),
       info?.warnings?.length ? node("details",{class:"note warn"},node("summary",{text:t("warning")}),
         info.warnings.map(w => node("p",{text:diagnostic(w)}))) : null,
       node("div",{class:"button-row"},
@@ -841,10 +865,7 @@
           if (!state.settings.confirmReconnect || await confirm("reconnect","changed",false,profileText(p))) {
             await reconnectProfile(p.id);
           }
-        }),"btn") : null,
-        p.hasScripts && state.online ? (p.approved
-          ? button("revoke",run(() => revokeProfile(p.id)),"btn","shield")
-          : button("approve",run(() => approveProfile(p.id)),"btn","shield")) : null));
+        }),"btn") : null));
     replace(content,toolbar,details);
     if (focused) $("#"+focused,details)?.focus({preventScroll:true});
     loadCard(p.id);
@@ -866,7 +887,9 @@
     if (result && input.value.trim()) {await invoke("rename",{id:p.id,name:input.value.trim()}); drawSettings(true);}
   }
   async function deleteProfile(p) {
-    if (state.settings.confirmDelete && !await confirm("remove","deleteQuestion",true,profileText(p))) return;
+    const count=profiles().filter(item => item.fallbackId===p.id).length;
+    const warning=count ? t("deleteFallback").replace("%d",count) : "";
+    if ((count || state.settings.confirmDelete) && !await confirm("remove","deleteQuestion",true,profileText(p),warning)) return;
     await invoke("delete",{id:p.id}); openedId = state.selected || profiles()[0]?.id || ""; drawSettings(true);
   }
   async function approveProfile(id) {
@@ -877,15 +900,14 @@
     const result = await modal("approve",node("div",{},note("approveQuestion","warn"),list),[
       {label:"cancel",value:false},{label:"approve",value:true,danger:true}
     ]);
-    if (result) {await invoke("approve",{id}); drawSettings(true);}
+    if (result && state?.online) await invoke("approve",{id});
   }
   async function revokeProfile(id) {
-    const result=await modal("revoke",node("p",{text:t("revokeQuestion")}),[
-      {label:"cancel",value:false},{label:"revoke",value:true,danger:true}
+    const result=await modal("scripts",node("p",{text:t("revokeQuestion")}),[
+      {label:"cancel",value:false},{label:"yes",value:true,danger:true}
     ]);
     if (!result || !state?.online) return;
     await invoke("revoke",{id});
-    drawSettings(true);
   }
   // Exit must wait for file errors and dialogs as well as successful writes.
   const pendingFiles=new Set();
@@ -1009,7 +1031,7 @@
   }
   function startProfile(name,kind,mode) {
     clearEditor(); page="profiles";
-    editor={id:"",name,kind,source:"",fields:{},options:defaultOptions()};
+    editor={id:"",name,kind,source:"",fields:{},options:defaultOptions(),fallbackId:""};
     if (kind === "xray" || kind === "socks5") {
       editor.fields.Protocol=kind === "socks5" ? "socks" : "vless";
       editor.fields.Port=kind === "socks5" ? "1080" : "443";
@@ -1030,10 +1052,10 @@
     }
     drawSettings(true);
   }
-  function editorDraft({id,revision,name,kind,source,fields,options,sections}) {
+  function editorDraft({id,revision,name,kind,source,fields,options,sections,fallbackId=""}) {
     // Diagnostics are derived on preview. Keep them out of every keystroke's
     // dirty check and out of the request sent back to the service.
-    const draft=clone({id,revision,name,kind,source,fields,options});
+    const draft=clone({id,revision,name,kind,source,fields,options,fallbackId});
     if (sections) proxySections.set(draft,new Map(Object.entries(sections)));
     draft.fields ||= {}; draft.options ||= defaultOptions(); draft.options.rules ||= defaultOptions().rules;
     return draft;
@@ -1056,6 +1078,7 @@
     const current=beginEditorRequest();
     const p=await call("read",{id});
     if (!current()) return;
+    savedSource=p.source; savedFallback=p.fallbackId || "";
     editor=editorDraft(p); editorMode=mode; editTab=tab; baseline=JSON.stringify(editor);
     openedId=id; importPage=false; page="profiles"; drawSettings(true);
   }
@@ -1115,21 +1138,27 @@
         node("div",{class:"button-row"},button("validation",run(validateEditor),"btn","check"))));
       return;
     }
-    const tabs=[["remote","server"],["local","local"],["split","split"]];
-    if (["wg","awg"].includes(editor.kind)) tabs.push(["dpi","shield"]);
-    else if (editor.kind === "xray") tabs.push(["advancedFields","advanced"]);
+    const tabs=profileSections(editor.kind);
     if (!tabs.some(([k]) => k === editTab)) editTab="remote";
     const sub=node("div",{class:"subtabs"},tabs.map(([key,ico]) =>
-      node("button",{type:"button",class:editTab === key ? "active" : "",on:{click:() => {if (rulesReady()) {editTab=key; drawEditor(content);}}}},icon(ico,19),t(key))));
+      node("button",{type:"button",class:editTab === key ? "active" : "","aria-pressed":String(editTab===key),on:{click:e => {
+        if (!rulesReady()) return;
+        const keyboard=e.detail===0 && e.currentTarget===document.activeElement;
+        editTab=key; drawEditor(content);
+        if (keyboard) $(".subtabs .active",content).focus({preventScroll:true});
+      }}},icon(ico,19),t(key))));
     const body=node("div",{class:"scroll"});
     if (editTab === "split") body.append(ruleEditor(editor.options.rules, markEditor, editor.options.local,
       enabled => {editor.options.local=enabled; drawEditor(content);}, "localRules"),
-      failureField(), bypassField());
+      bypassField());
     else if (editTab === "remote") body.append(...remoteFields());
-    else if (editTab === "local") body.append(...localFields(),...scriptFields());
+    else if (editTab === "local") body.append(...localFields(),sectionHeader("scripts"),node("div",{id:"script-access"}),
+      ...fields(["PreUp","PostUp","PreDown","PostDown","ScriptExecTimeout"]));
     else if (editTab === "dpi") body.append(...dpiFields());
-    else body.append(...advancedXrayFields());
+    else if (editTab === "transport") body.append(...advancedXrayFields());
+    else body.append(failureField(),fallbackField());
     replace(content,toolbar,nameField,sub,body);
+    if (editTab==="local") updateScriptAccess();
   }
   function markEditor() {
     if (!editor) return;
@@ -1141,7 +1170,8 @@
   const labels = {
     Endpoint:"endpoint", PublicKey:"publicKey", PresharedKey:"preshared", PersistentKeepalive:"keepalive",
     Address:"address", DNS:"dns", PrivateKey:"privateKey", Server:"server", Port:"port", Username:"user", Password:"password",
-    Protocol:"protocol", Network:"transport", ScriptExecTimeout:"ScriptExecTimeout", MTU:"mtu", ListenPort:"listenPort"
+    Protocol:"protocol", Network:"transportType", Security:"transportSecurity",
+    ScriptExecTimeout:"ScriptExecTimeout", MTU:"mtu", ListenPort:"listenPort"
   };
   const secretFields = new Set(["PrivateKey","PublicKey","PresharedKey","Password","UUID","HeaderProtectionKey"]);
   const shortFields=new Set(["MTU","ListenPort","Port","PersistentKeepalive","ScriptExecTimeout","Jc","Jmin","Jmax",
@@ -1285,8 +1315,26 @@
     schedule();
     return [...fields(["Address","DNS"]),privateField,publicField,...fields(["MTU","ListenPort"])];
   }
-  function scriptFields() {
-    return [sectionHeader("scripts"),note(state?.online ? "scriptInfo" : "scriptOffline","warn"),...fields(["PreUp","PostUp","PreDown","PostDown","ScriptExecTimeout"])];
+  function updateScriptAccess() {
+    const area=$("#script-access");
+    if (!area) return;
+    const p=summary(editor.id), input=$("#script-permission",area);
+    const show=state.online && !!p?.hasScripts;
+    if (input) input.checked=!!p?.approved;
+    if (!!input===show && area.dataset.online===String(state.online)) return;
+    area.dataset.online=String(state.online);
+    replace(area,note(state.online ? "scriptInfo" : "scriptOffline","warn"));
+    if (!show) return;
+    // Permission applies to saved commands. Leave the draft untouched.
+    const permission=check("scriptPermission",!!p.approved,enabled=>{
+      const saved=summary(p.id);
+      control.checked=!!saved?.approved;
+      if (!state.online || !saved?.hasScripts || control.checked===enabled) return;
+      (enabled ? approveProfile(p.id) : revokeProfile(p.id)).catch(report);
+    });
+    const control=permission.querySelector("input");
+    control.id="script-permission";
+    area.append(permission);
   }
   const openDpiGroups=new Set();
   const awgOptions={
@@ -1349,15 +1397,16 @@
       detail("awgPackets",awgPackets,fields(awgPackets))
     ];
   }
+  const dpiGroups=[
+    ["junk","network",["Jc","Jmin","Jmax"]],
+    ["headers","key",["S1","S2","S3","S4","H1","H2","H3","H4"]],
+    ["awgAdvanced","advanced",awgAdvancedKeys]
+  ];
+  const dpiConfigured=(values,keys)=>keys.some(k => !!values[k]);
   function dpiFields() {
-    const groups=[
-      ["junk","network",["Jc","Jmin","Jmax"]],
-      ["headers","key",["S1","S2","S3","S4","H1","H2","H3","H4"]],
-      ["awgAdvanced","advanced",awgAdvancedKeys]
-    ];
-    return groups.map(([label,ico,keys]) => {
+    return dpiGroups.map(([label,ico,keys]) => {
       const status=node("small",{class:"dim"});
-      const update=() => {status.textContent=t(keys.some(k => !!editor.fields[k]) ? "configured" : "notConfigured");};
+      const update=() => {status.textContent=t(dpiConfigured(editor.fields,keys) ? "configured" : "notConfigured");};
       const body=node("div",{class:"card-body",hidden:!openDpiGroups.has(label),on:{input:update,change:update}});
       const fill=() => {
         if (!body.children.length) body.append(...(label==="awgAdvanced" ? awgFields(update) : fields(keys)));
@@ -1378,6 +1427,21 @@
   function failureField() {
     return field("failure",editor.options.onFailure || "inherit",v => {editor.options.onFailure=v; markEditor();},
       {choices:[["inherit","inherit"],...failureChoices]});
+  }
+  function fallbackField() {
+    const select=node("select",{id:"fallback-profile",on:{change:e=>{editor.fallbackId=e.target.value; markEditor();}}});
+    fillFallbacks(select);
+    return labeledField("fallbackProfile",select);
+  }
+  function fillFallbacks(select) {
+    const choices=[node("option",{value:"",text:t("noFallback")})];
+    for (const p of profiles()) {
+      if (p.id!==editor.id) choices.push(node("option",{value:p.id,text:profileText(p)}));
+    }
+    if (editor.fallbackId && !summary(editor.fallbackId))
+      choices.push(node("option",{value:editor.fallbackId,text:t("error.profileMissing")}));
+    replace(select,choices);
+    select.value=editor.fallbackId;
   }
   function bypassField() {
     return field("bypass",editor.options.bypassLan || "inherit",v => {editor.options.bypassLan=v; markEditor();},
@@ -1629,20 +1693,25 @@
     else toast(t("validationComplete"));
     return result;
   }
+  function onlyFallbackChanged(draft) {
+    return draft.id && draft.fallbackId!==savedFallback &&
+      JSON.stringify({...draft,fallbackId:savedFallback})===baseline;
+  }
   async function switchEditor() {
     if (switchingEditor || savingEditor || !editor || !rulesReady()) return;
-    const owner=editor, stamp=JSON.stringify(editor), clean=stamp===baseline;
+    const owner=editor, stamp=JSON.stringify(editor), unchangedSource=stamp===baseline || onlyFallbackChanged(owner);
     switchingEditor=true;
     try {
       const result=await call("preview",{profile:clone(owner),mode:editorMode});
       if (editor!==owner || JSON.stringify(editor)!==stamp) {toast(t("draftChanged")); return;}
       editor=editorDraft(result);
-      if (clean) baseline=JSON.stringify(editor);
+      if (unchangedSource) baseline=JSON.stringify({...editor,fallbackId:savedFallback});
       editorMode=editorMode === "form" ? "text" : "form"; drawSettings(true);
     } finally {switchingEditor=false;}
   }
   async function saveEditor() {
     if (!editor || savingEditor || switchingEditor || !rulesReady()) return false;
+    if (editor.id && JSON.stringify(editor)===baseline) return true;
     savingEditor=true;
     const content=$("#profile-content");
     if (content) content.inert=true;
@@ -1663,8 +1732,16 @@
     if (created) await selectFromList(id);
   }
   async function saveEditorImpl() {
-    const snapshot=clone(editor), mode=editorMode;
-    const preview=await call("preview",{profile:snapshot,mode});
+    const {id,revision,fallbackId}=editor, mode=editorMode;
+    const snapshot=onlyFallbackChanged(editor) ? null : clone(editor);
+    const preview=snapshot && await call("preview",{profile:snapshot,mode});
+    const p=summary(id);
+    // Clearing an optional field can render back to the original source.
+    if (!snapshot || (id && fallbackId!==savedFallback && preview.name===p?.name && preview.source===savedSource)) {
+      await call("save",{mode:"fallback",profile:{id,revision,fallbackId}});
+      await finishSave(id);
+      return true;
+    }
     if (preview.kind && preview.kind!==editor.kind) {
       const allowed=mode==="text" || (editor.kind==="wg" && preview.kind==="awg");
       if (!allowed) {
@@ -1677,7 +1754,6 @@
         node("p",{text:t("saveWarning")})),[{label:"cancel",value:false},{label:"save",value:true,primary:true}]);
       if (!proceed) return false;
     }
-    const p=summary(editor.id);
     let reconnect=false;
     if (running(p)) {
       if (state.settings.confirmReconnect) {
@@ -1695,7 +1771,7 @@
       if (snapshot.id && reconnect && typeof preview.source==="string") {
         let saved;
         try {saved=await call("read",{id:snapshot.id});} catch (_) {}
-        if (saved && saved.source===preview.source && saved.name===preview.name &&
+        if (saved && saved.source===preview.source && saved.name===preview.name && saved.fallbackId===preview.fallbackId &&
             JSON.stringify(saved.options)===JSON.stringify(preview.options)) {
           await finishSave(saved.id);
           await showError(new Error(t("savedReconnectFailed")+" "+(error.message || "")));
@@ -2050,8 +2126,9 @@
           }
           const p=summary(openedId);
           if (editor || page!=="profiles" || importPage || !p) return;
+          const local=cardInfo?.id===p.id ? cardInfo.options.local : p.local;
           const sig=JSON.stringify([p.id,p.name,p.kind,p.endpoint,p.savedEndpoint,p.state,p.error,p.active,p.changed,p.local,p.split,p.hasScripts,p.approved,state.online,state.settings.global,state.settings.bypassLan,state.settings.onFailure,
-            !p.local && state.settings.global ? state.settings.rules : null]);
+            p.fallbackId,profileText(summary(p.fallbackId)),!local && state.settings.global ? state.settings.rules : null]);
           if (sig !== lastCardSig) {
             const content=$("#profile-content"), oldScroll=$("#profile-details")?.scrollTop || 0;
             if (content) {drawCard(content,p); const details=$("#profile-details"); if(details) details.scrollTop=oldScroll;}

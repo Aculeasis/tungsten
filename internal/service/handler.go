@@ -57,11 +57,15 @@ func (m *Manager) Call(req model.Request, elevated bool) (any, error) {
 	}
 	m.op.Lock()
 	defer m.op.Unlock()
-	if stopping {
-		m.dequeueStop(req.ID)
-	}
+	interrupted := stopping && m.dequeueStop(req.ID)
 	if m.closed || m.draining.Load() {
 		return nil, model.Problem("serviceStopped")
+	}
+	// An unavailable store can itself prevent switching. Acknowledging
+	// the dialog touches only memory and must work during recovery.
+	if req.Method == "ackFailover" {
+		m.ackFailover(req.ID)
+		return true, nil
 	}
 	if m.recovery && !stopping {
 		if err := m.recoverStorage(); err != nil {
@@ -85,9 +89,15 @@ func (m *Manager) Call(req model.Request, elevated bool) (any, error) {
 	case "start":
 		return true, m.connect(req.ID, true)
 	case "stop":
-		return true, m.stop(req.ID, false)
+		// An interrupted replacement may already have stopped both profiles.
+		// The original caller still needs the result of saving the group.
+		if !m.stop(req.ID) && !interrupted {
+			return true, nil
+		}
+		return true, m.remember()
 	case "stopAll":
-		return true, m.stopAll(false)
+		m.stopAll()
+		return true, m.remember()
 	case "moveProfile":
 		return true, m.moveProfile(req.ID, req.BeforeID)
 	case "select":

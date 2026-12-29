@@ -46,7 +46,7 @@ node --test ./internal/desktop/webtest/ui.test.cjs
 go run -tags uitest ./tools/ui-check
 ```
 
-The [native harness](../internal/desktop/check_windows.go) opens two hidden windows with synthetic state, exercises the Go bridge and writes captures to `.research/ui-native`. Check the compact panel, profile card and four AmneziaWG editor tabs. For headless layout checks, install Edge and make `playwright` available to Node, then run `node ./internal/desktop/webtest/browser-check.cjs`.
+The [native harness](../internal/desktop/check_windows.go) opens two hidden windows with synthetic state, exercises the Go bridge and writes captures to `.research/ui-native`. Check the compact panel, profile card and five AmneziaWG editor tabs. For headless layout checks, install Edge and make `playwright` available to Node, then run `node ./internal/desktop/webtest/browser-check.cjs`.
 
 Check both languages at 100%, 125% and 150%. Verify keyboard focus and that the action buttons stay visible. In the [local editor](#package-build), import both YAML profiles from [the service test data](../internal/service/testdata/). Toggle **Applications** and **Networks** with Enter and Space and compare both columns with the YAML rules. Test tray actions and system dialogs separately.
 
@@ -111,7 +111,9 @@ Report the build, standalone checks and VM results separately. For any failure, 
 
 Run the probe as the unelevated installation owner inside the isolated guest. The standard command checks WireGuard, AmneziaWG, SOCKS5, VMess over TCP and VLESS over XHTTP. Append `-xray` to check five Xray profiles instead. These use VLESS over XHTTP with TLS, VLESS over gRPC with TLS, Trojan with TLS, Shadowsocks and VLESS with REALITY.
 
-Each peer checks the original destination and echoes a 32 KiB TCP transfer and a single 1200-byte UDP datagram. The probe also asks the installed service for a pinned update route through each session. Each peer serves its own synthetic HTTPS release, signed manifest and redirected asset. Only the probe trusts these temporary certificates. No asset is executed. Disconnecting the first tunnel during a redirect must reject that request and leave the other four TCP streams usable. On reconnect the old session token must fail and the new one must complete the download.
+On a fresh isolated snapshot, run `.\Tungsten.exe -confirm-isolated-disposable-vm -failover` to check transport errors and automatic profile replacement. Allow up to six minutes for the full WireGuard retry sequence and the other scenarios. Check the reported error codes, delayed reverse switch, active and conflicting destinations, and survival of an unrelated TCP stream.
+
+In the standard and Xray modes each peer checks the original destination and echoes a 32 KiB TCP transfer and a single 1200-byte UDP datagram. The probe also asks the installed service for a pinned update route through each session. Each peer serves its own synthetic HTTPS release, signed manifest and redirected asset. Only the probe trusts these temporary certificates. No asset is executed. Disconnecting the first tunnel during a redirect must reject that request and leave the other four TCP streams usable. On reconnect the old session token must fail and the new one must complete the download.
 
 Expect five `PASS` lines for the protocols, then `PASS interrupted redirect`, `PASS isolation reconnect` and exit code 0. The optional TCP sample is a passive measurement. Check that the temporary profiles are gone, then restore the clean snapshot.
 

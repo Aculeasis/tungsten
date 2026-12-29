@@ -130,7 +130,16 @@ func startWGPeer(parent context.Context, dst netip.AddrPort, hits chan<- hit, am
 	ctx, cancel := context.WithCancel(parent)
 	var workers sync.WaitGroup
 	var once sync.Once
-	closePeer := func() { once.Do(func() { cancel(); dev.Close(); workers.Wait() }) }
+	closePeer := func() {
+		once.Do(func() {
+			// A loss probe deliberately stops a peer with traffic in flight.
+			// Quiesce its receiver before closing netstack's reply channel.
+			_ = dev.Down()
+			cancel()
+			dev.Close()
+			workers.Wait()
+		})
+	}
 	extra := ""
 	fields := map[string]string{
 		"PrivateKey": base64.StdEncoding.EncodeToString(client.Bytes()),

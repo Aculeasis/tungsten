@@ -42,6 +42,7 @@ type Application struct {
 	done                              chan struct{}
 	err                               error
 	exitApproved, exiting             bool
+	failoverDialog                    bool
 	launchDeadline                    time.Time
 	launchDone                        atomic.Bool
 	response                          chan bool
@@ -381,11 +382,69 @@ func (a *Application) snapshotFor(req model.Request) (json.RawMessage, error) {
 		a.last = st
 		if a.tray != nil {
 			a.tray.Update(st)
+			a.showFailoverError(st)
 		}
 		a.onLaunch(st)
 	})
 	return data, nil
 }
+
+func failoverMessage(st model.State, event model.FailoverEvent) string {
+	var from, to string
+	for _, p := range st.Profiles {
+		switch p.ID {
+		case event.FromID:
+			from = model.ProfileLabel(p.Name, p.Kind)
+		case event.ToID:
+			to = model.ProfileLabel(p.Name, p.Kind)
+		}
+	}
+	lang := st.Settings.Language
+	return locales.Format(lang, "dialog.failover", from, to, locales.ErrorText(event.Problem, lang))
+}
+
+// A hidden panel may have no browser. Show one real Windows dialog at a
+// time, independently of balloon preferences. Never block the state poll
+// or the UI thread on dismissal or IPC.
+func (a *Application) showFailoverError(st model.State) {
+	if a.failoverDialog || len(st.FailoverErrors) == 0 || a.exitApproved {
+		return
+	}
+	event := st.FailoverErrors[0]
+	message := failoverMessage(st, event)
+	a.failoverDialog = true
+	go func() {
+		// MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST
+		shown := nativeDialog(0, message, 0x50010) != 0
+		for {
+			if shown {
+				if _, err := a.cfg.Call(model.Request{Method: "ackFailover", ID: event.ID}); err == nil {
+					// Queue any in-flight snapshot before releasing the dialog.
+					a.changed()
+					break
+				}
+			}
+			// A temporary IPC failure must not block a second queued error.
+			// Retry only the acknowledgement if the user already saw it.
+			select {
+			case <-a.done:
+				return
+			case <-time.After(3 * time.Second):
+			}
+			if !shown {
+				break
+			}
+		}
+		a.post(func() {
+			a.failoverDialog = false
+			// A full state with another error may already have arrived.
+			if pending := a.last.FailoverErrors; len(pending) > 0 && (!shown || pending[0].ID != event.ID) {
+				a.showFailoverError(a.last)
+			}
+		})
+	}()
+}
+
 func (a *Application) watchTray() {
 	tick := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
@@ -532,6 +591,7 @@ func (a *Application) confirmExit(prepare func() error) (bool, error) {
 	if err := prepare(); err != nil {
 		a.post(func() {
 			a.exitApproved = false
+			a.showFailoverError(a.last)
 			if w := a.preferences; w != nil {
 				w.event("cancelExit", nil)
 			}

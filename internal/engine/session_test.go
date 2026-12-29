@@ -216,12 +216,18 @@ func TestXrayNoSystemActions(t *testing.T) {
 	if s.Snapshot().State != "connected" {
 		t.Fatal("site failure reported as a tunnel failure")
 	}
-	s.SubmitError(errors.New("authentication failed"))
-	if v := s.Snapshot(); v.State != "error" || v.Problem == nil || v.Problem.Code != "serverAuth" {
-		t.Fatal("auth failure not reported")
+	for _, message := range []string{"authentication failed", "auth method not supported.", "server rejects account: 1"} {
+		s.transition("ready", nil)
+		s.SubmitError(errors.New(message))
+		if v := s.Snapshot(); v.State != "error" || !v.Problem.Equal(model.Problem("serverAuth")) {
+			t.Fatal("auth failure not reported")
+		}
 	}
-	s.SubmitError(errors.New("failed to dial to server proxy.example"))
-	if p := s.Snapshot().Problem; p == nil || p.Code != "serverUnreachable" || p.Text != "" || len(p.Args) != 0 {
-		t.Fatal("expected a sanitized connection error")
+	for _, message := range []string{"failed to dial to server proxy.example", "proxy/socks: unexpected server version: 4"} {
+		s.transition("ready", nil)
+		s.SubmitError(errors.New(message))
+		if p := s.Snapshot().Problem; p == nil || p.Code != "serverUnreachable" || p.Text != "" || len(p.Args) != 0 {
+			t.Fatal("expected a sanitized connection error")
+		}
 	}
 }

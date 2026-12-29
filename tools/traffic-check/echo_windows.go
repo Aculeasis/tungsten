@@ -27,7 +27,11 @@ type echoServer struct {
 }
 
 func startEcho(parent context.Context, hits chan hit, https func(net.Conn)) (*echoServer, error) {
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	return startEchoPort(parent, "0", hits, https)
+}
+
+func startEchoPort(parent context.Context, port string, hits chan hit, https func(net.Conn)) (*echoServer, error) {
+	l, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", port))
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +110,12 @@ func (s *echoServer) serve(ctx context.Context, c net.Conn) {
 		return
 	}
 	methods := make([]byte, int(hello[1]))
-	if _, err := io.ReadFull(c, methods); err != nil || !bytes.Contains(methods, []byte{0}) {
+	if _, err := io.ReadFull(c, methods); err != nil {
+		return
+	}
+	if !bytes.Contains(methods, []byte{0}) {
+		// Reject unsupported methods explicitly, before any credentials.
+		_, _ = c.Write([]byte{5, 0xff})
 		return
 	}
 	if _, err := c.Write([]byte{5, 0}); err != nil {

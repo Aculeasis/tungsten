@@ -9,6 +9,11 @@ import (
 	"tungsten/internal/routing"
 )
 
+// A cycle between distinct profiles is intentional. Check only the direct link.
+func validFallback(id, target string, ids map[string]bool) bool {
+	return target == "" || target != id && ids[target]
+}
+
 // validateMetadata checks references without reading profile documents.
 func validateMetadata(d Data, ids map[string]bool) error {
 	s := d.Settings
@@ -20,6 +25,12 @@ func validateMetadata(d Data, ids map[string]bool) error {
 	}
 	if d.Selected != "" && !ids[d.Selected] {
 		return errors.New("selected profile is missing")
+	}
+	for i := range d.Profiles {
+		p := &d.Profiles[i]
+		if !validFallback(p.ID, p.FallbackID, ids) {
+			return errors.New("invalid fallback profile")
+		}
 	}
 	for _, list := range [][]string{d.Restore, s.AutoProfiles} {
 		for _, id := range list {
@@ -36,8 +47,8 @@ func validateMetadata(d Data, ids map[string]bool) error {
 
 // SaveMetadata updates only the index. The caller must serialize writes and
 // supply the same ordered profile identities and encryption mode as the
-// committed index. Profile contents and derived fields are ignored. Pending
-// recovery requires Load before another write.
+// committed index. Fallback links belong to the index. Profile documents
+// and derived fields are ignored. Pending recovery requires Load first.
 func SaveMetadata(dir string, d Data) error {
 	return saveMetadata(dir, d, false)
 }
@@ -99,9 +110,11 @@ func saveMetadata(dir string, d Data, reorder bool) error {
 		}
 	}
 	for i, r := range m.Profiles {
-		if r.ID != d.Profiles[i].ID || r.Name != d.Profiles[i].Name {
+		p := &d.Profiles[i]
+		if r.ID != p.ID || r.Name != p.Name || (reorder && r.FallbackID != p.FallbackID) {
 			return errors.New("profile list or encryption mode changed")
 		}
+		m.Profiles[i].FallbackID = p.FallbackID
 	}
 	m.Settings, m.Selected, m.Restore, m.Approvals = d.Settings, d.Selected, d.Restore, d.Approvals
 	return commitManifest(abs, m)

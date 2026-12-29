@@ -68,17 +68,38 @@ func (r *reception) accept(id uint32, n uint64) {
 }
 
 type wgPeer struct {
-	rx      reception
-	mu      sync.Mutex
-	started int64
+	rx         reception
+	mu         sync.Mutex
+	started    int64
+	unanswered uint64
+	firstSend  int64
+	confirmed  int64
 }
 type handshakeRTT struct {
 	nanos, at int64
 }
 type wgQuality struct {
-	peers  sync.Map // *device.Peer -> *wgPeer, only on setup and handshake
-	rtt    atomic.Pointer[handshakeRTT]
-	gaveUp atomic.Bool
+	peers         sync.Map // *device.Peer -> *wgPeer
+	rtt           atomic.Pointer[handshakeRTT]
+	gaveUp        atomic.Bool
+	attemptLimit  uint64
+	retryInterval time.Duration
+}
+
+func newWGQuality(maxAttempts, rekeyTimeout string) *wgQuality {
+	upper := func(value string, fallback uint32) uint32 {
+		var r device.UintRange
+		if value != "" && r.FromString(value) == nil && !r.IsZero() {
+			return r.Hi()
+		}
+		return fallback
+	}
+	// Match the pinned engine's "giving up" threshold (maxAttempts + 2
+	// transmissions). A range must allow even its longest retry sequence.
+	return &wgQuality{
+		attemptLimit:  uint64(upper(maxAttempts, device.MaxTimerHandshakes)) + 2,
+		retryInterval: time.Duration(upper(rekeyTimeout, uint32(device.RekeyTimeout/time.Second))) * time.Second,
+	}
 }
 
 func (q *wgQuality) attach(p *device.Peer) {
@@ -89,34 +110,76 @@ func (q *wgQuality) attach(p *device.Peer) {
 	}
 }
 
-func (q *wgQuality) log(format string, args ...any) {
-	// Nothing is formatted, logged or retained. These events surround a
-	// normal locally initiated handshake and its authenticated response.
-	switch format {
-	case "%v - Sending handshake initiation", "%v - Received handshake response":
-		if len(args) == 0 {
-			return
-		}
-		p, ok := args[0].(*device.Peer)
-		if !ok {
-			return
-		}
-		v, ok := q.peers.Load(p)
-		if !ok {
-			return
-		}
+// A payload reply can arrive before the device reports that its old
+// handshake ran out of retries. That timeout no longer describes the link.
+func (q *wgQuality) replied(p *device.Peer) {
+	if v, ok := q.peers.Load(p); ok {
 		a := v.(*wgPeer)
-		now := handshakeClock()
 		a.mu.Lock()
-		defer a.mu.Unlock()
-		if format == "%v - Sending handshake initiation" {
-			a.started = now
-			return
+		a.unanswered = 0
+		a.mu.Unlock()
+	}
+}
+
+func (q *wgQuality) log(format string, args ...any) {
+	const (
+		sent      = "%v - Sending handshake initiation"
+		received  = "%v - Received handshake initiation"
+		response  = "%v - Received handshake response"
+		exhausted = "%s - Handshake did not complete after %d attempts, giving up"
+	)
+	switch format {
+	case exhausted, sent, received, response:
+	default:
+		return
+	}
+	if len(args) == 0 {
+		return
+	}
+	p, ok := args[0].(*device.Peer)
+	if !ok {
+		return
+	}
+	v, ok := q.peers.Load(p)
+	if !ok {
+		return
+	}
+	a := v.(*wgPeer)
+	counter, observed := any(p).(interface{ LatestHandshakeNano() int64 })
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := handshakeClock()
+	if format == sent {
+		// The packaged peer reports confirmation even on remote initiation.
+		if observed {
+			if stamp := counter.LatestHandshakeNano(); stamp != a.confirmed {
+				a.confirmed, a.unanswered = stamp, 0
+			}
 		}
+		// Queued data can restart native retries. Require both the full
+		// window and the actual attempts, even with zero-based ranges.
+		if a.unanswered == 0 {
+			a.firstSend = now
+		}
+		a.started = now
+		a.unanswered++
+		if q.attemptLimit > 0 && a.unanswered > q.attemptLimit &&
+			uint64(time.Duration(handshakeElapsed(a.firstSend, now))/q.retryInterval) >= q.attemptLimit {
+			q.gaveUp.Store(true)
+		}
+		return
+	}
+	if format == exhausted && a.unanswered > 0 {
+		q.gaveUp.Store(true)
+	}
+	if format == response {
 		if dt := handshakeElapsed(a.started, now); dt > 0 {
 			q.rtt.Store(&handshakeRTT{nanos: dt, at: time.Now().Unix()})
 		}
-		a.started = 0
+	}
+	a.started = 0
+	if format != received || !observed {
+		a.unanswered = 0
 	}
 }
 

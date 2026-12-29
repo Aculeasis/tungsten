@@ -108,6 +108,7 @@ type ExternalIP struct {
 type Summary struct {
 	Link
 	ID            string      `json:"id"`
+	FallbackID    string      `json:"fallbackId,omitempty"`
 	Name          string      `json:"name"`
 	Kind          string      `json:"kind"`
 	Endpoint      string      `json:"endpoint"`
@@ -138,16 +139,27 @@ type Entry struct {
 	Message   string `json:"message"`
 }
 
+// A rejected switch remains available to the desktop until acknowledged.
+// The event ID distinguishes a later failure of the same pair.
+type FailoverEvent struct {
+	ID      string     `json:"id"`
+	FromID  string     `json:"fromId"`
+	ToID    string     `json:"toId"`
+	Problem *UserError `json:"problem"`
+}
+
 type State struct {
-	ServiceMismatch bool      `json:"serviceMismatch,omitempty"`
-	Revision        string    `json:"revision,omitempty"`
-	Online          bool      `json:"online"`
-	Version         string    `json:"version"`
-	Selected        string    `json:"selected"`
-	Profiles        []Summary `json:"profiles"`
-	Settings        Settings  `json:"settings"`
-	Logs            []Entry   `json:"logs"`
-	LogRevision     uint64    `json:"logRevision,omitempty"`
+	FailoverID      string          `json:"failoverId,omitempty"`
+	FailoverErrors  []FailoverEvent `json:"failoverErrors,omitempty"`
+	ServiceMismatch bool            `json:"serviceMismatch,omitempty"`
+	Revision        string          `json:"revision,omitempty"`
+	Online          bool            `json:"online"`
+	Version         string          `json:"version"`
+	Selected        string          `json:"selected"`
+	Profiles        []Summary       `json:"profiles"`
+	Settings        Settings        `json:"settings"`
+	Logs            []Entry         `json:"logs"`
+	LogRevision     uint64          `json:"logRevision,omitempty"`
 }
 
 // Updates is sent only to a caller that already has the matching State.

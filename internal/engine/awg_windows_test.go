@@ -23,6 +23,7 @@ import (
 	"github.com/amnezia-vpn/amneziawg-go/v3/tun/netstack"
 	"github.com/amnezia-vpn/amneziawg-windows/v3/conf"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
+	"tungsten/internal/model"
 )
 
 func TestWGResolverRoutes(t *testing.T) {
@@ -152,7 +153,7 @@ func testWGPair(t *testing.T, extra, serverExtra string, discovery mtuDiscovery)
 		t.Fatal(e)
 	}
 	server := device.NewDevice(&testServerTUN{tunnel, loss}, loss, device.NewLogger(device.LogLevelSilent, ""))
-	t.Cleanup(server.Close)
+	t.Cleanup(func() { closeWGDevice(server) })
 	if server.IpcSet(fmt.Sprintf("private_key=%x\n%spublic_key=%x\nallowed_ip=192.0.2.1/32\nallowed_ip=2001:db8::1/128\n", b.Bytes(), serverExtra, a.PublicKey().Bytes())) != nil || server.Up() != nil {
 		t.Fatal("server configuration")
 	}
@@ -224,6 +225,23 @@ func TestWGDatagramDestination(t *testing.T) {
 	if n, err := c.Read(data[:]); err != nil || string(data[:n]) != "answer" {
 		t.Fatalf("IPv6 response: %v", err)
 	}
+	// A confirmed peer can resume on the same session after a timeout.
+	client.transition("error", model.Problem("wgTimeout"))
+	if _, err := peer.WriteTo([]byte("resumed"), addr); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := c.Read(data[:]); err != nil || string(data[:n]) != "resumed" {
+		t.Fatal("data path did not resume", err)
+	}
+	waitWGConnected(t, client)
+	// Late packets may trigger ICMP responses during device shutdown.
+	c.Close()
+	for range 64 {
+		if _, err := peer.WriteTo([]byte("late"), addr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client.Close()
 }
 
 // Exercise the packaged MTU bridge with real AWG and gVisor on memory

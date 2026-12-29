@@ -14,7 +14,7 @@ With multiple connections enabled, the panel and profile list share a selection.
 
 Single-connection startup uses the first explicitly configured ID. Restoring a previous group prefers the selected profile if present, then the first ID in the group. Changing modes preserves the configured startup list. An incomplete automatic startup leaves the previous restore group intact. A manual disconnect updates the group.
 
-Saving without reconnecting updates the document. The session keeps its original endpoint, transport and effective rules, including the LAN bypass setting. The global outage policy is the exception. A reconnect checks the replacement before it tears down the old transport. A validation conflict leaves the old session running. If the replacement fails to open after the save, the new document stays saved.
+Saving without reconnecting updates the document. The session keeps its original endpoint, transport and effective rules, including the LAN bypass setting. Changes to the global outage policy and the fallback profile take effect immediately. A reconnect checks the replacement before it tears down the old transport. A validation conflict leaves the old session running. If the replacement fails to open after the save, the new document stays saved.
 
 An established TCP connection cannot move to another server. Changing its route cancels that flow. Flows with unchanged routes survive changes to other profiles. See [edit tests](../internal/service/edits_test.go) and [flow tests](../internal/packet/capture_windows_test.go).
 
@@ -58,14 +58,20 @@ New SOCKS5 and Xray profiles default to `1.1.1.1, 1.0.0.1`. Tungsten prefers the
 
 ## What happens when a tunnel fails?
 
-A transport error keeps the profile active while the service retries. Suppose **Browser** wins for a request and **Default** could also handle it. Under **Preferences → Network → On connection loss**, the default action starts at **Direct**. Changing it immediately updates running profiles that inherit it. An explicit setting on the profile takes priority. The winning profile's `OnFailure` setting determines what happens to new traffic.
+The profile card follows the editor's tab order. Open **Advanced** in the editor to set **On connection loss** and **Fallback profile**. The first setting controls traffic while a profile remains in error. The second selects its replacement.
+
+By default there is no replacement. If the fallback is absent or already active, the service retries the original transport. Otherwise the service checks the replacement against the other active profiles, excluding the one it would stop. A conflict leaves the original in place for normal retries. The service logs the rejection and the client shows a dialog even with notifications off.
+
+After a successful check, the replacement takes over with its own rules and loss policy. Existing streams on the failed profile close. Use matching rules on both profiles to keep the same traffic covered. The first switch is immediate. Further failures in the chain delay the next switch by 10, 20, 40, 80, 160 and then 300 seconds. A minute in **Connected** resets the delay. **Ready** alone does not reset it. Profiles can point to each other. The service returns to a previous profile only if another failure takes it there or you switch manually.
+
+Suppose **Browser** wins for a request and **Default** could also handle it. Under **Preferences → Network → On connection loss**, the default action starts at **Direct**. Changing it immediately updates running profiles that inherit it. An explicit setting on the profile takes priority. The winning profile's `OnFailure` setting determines what happens to new traffic.
 
 | Setting | Result while Browser has failed |
 | --- | --- |
 | `direct` (default) | Windows handles it directly, bypassing Default as well. |
 | `block` (kill switch) | Drop matching traffic even though Default is available. |
 
-Tungsten converts the former `fallback` setting to `block` when reading saved settings, profiles and backups. Profiles set to **Default** still inherit the global setting.
+Tungsten converts the former `OnFailure = fallback` setting to `block` when reading saved settings, profiles and backups. Profiles set to **Default** still inherit the global setting. Fallback profile links are stored by ID in the local index. A full backup carries them by archive path, including cycles. An individual profile file contains no link. Deleting a target clears references to it.
 
 Manually disconnecting Browser removes its rule. A service or driver failure can stop capture altogether, so blocking cannot be guaranteed across that failure or a reboot. See [outage tests](../internal/service/manager_test.go).
 
@@ -86,6 +92,8 @@ The editor preserves input that the service cannot apply safely. Dropping an uns
 
 Restoring settings keeps the receiving machine's encryption and sign-in launch preferences and disables automatic connections. [Script approval](../internal/service/scripts_windows.go) binds the local profile ID, the four hook commands and their timeout. Replacing a profile by import or changing a command or timeout requires fresh approval. Revocation affects future events.
 
+The card shows script status under **Local interface**. For a profile with saved commands, edit the profile and open **Local interface → Scripts** to change permission. The service confirms the change separately and applies it to the saved commands. Unsaved edits stay in the editor.
+
 The receiving machine keeps its connection mode and external IP privacy setting.
 
 Backup startup lists refer to files. Keeping both copies maps each reference to the newly named copy. Skipping a conflict uses the existing profile of the same kind. If a referenced profile cannot be imported or replaced, restoring settings stops before any of the changes are written.
@@ -104,7 +112,7 @@ A successful FreeIPAPI response ends the checks. If ipify supplies the address, 
 
 A dash means no current sample. A measured zero is a valid result.
 
-- **WireGuard and AmneziaWG.** A completed handshake confirms the session. Ping times a locally initiated handshake. [Inbound loss](../internal/engine/quality.go) estimates gaps in accepted packet numbers for each peer and counter generation. Receiving `100, 103` gives two gaps out of four. A late `101` reduces the estimate from 50% to 25%. The panel shows loss over the [last 10 minutes](../internal/service/quality.go) or since connection if the session is shorter. Hover over the label to see the percentage and packet counts for the whole session.
+- **WireGuard and AmneziaWG.** A completed handshake confirms the session. After a timeout, a single peer can resume on the same session. New authenticated traffic from that peer restores **Connected** without waiting for another handshake. Ping times a locally initiated handshake. [Inbound loss](../internal/engine/quality.go) estimates gaps in accepted packet numbers for each peer and counter generation. Receiving `100, 103` gives two gaps out of four. A late `101` reduces the estimate from 50% to 25%. The panel shows loss over the [last 10 minutes](../internal/service/quality.go) or since connection if the session is shorter. Hover over the label to see the percentage and packet counts for the whole session.
 - **Xray and SOCKS5.** Ready means the profile accepts traffic and occupies a slot. Receiving data confirms the connection. Ping shows the [round-trip time reported by Windows](../internal/engine/tcp_xray.go) for TCP connections to the proxy. Tungsten averages fresh readings across connections and keeps the last value when idle. TCP timeouts count retransmission timeout episodes across observed connections. UDP traffic alone may provide no TCP sample.
 
 ## Why does an empty MTU differ from 1420?

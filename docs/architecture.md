@@ -55,7 +55,7 @@ A running session holds the inputs it started with. Saving can change the stored
 
 [Import](../internal/service/import.go) resolves conflicts in a working copy and maps backup paths to local IDs before committing. Preferences waits for earlier writes before a restore, then merges only fields edited during that operation. When both sides change the same rule list, the restored list wins and the user is asked to repeat the edit. Each desktop settings write includes its starting values. The service compares them under the same lock as the commit, so a delayed write cannot undo a restore that finished after the last poll.
 
-An [editor revision](../internal/service/documents.go) identifies the name and source originally read for a profile. It survives form and text previews. Saving an existing profile requires the same revision under the manager lock. This prevents a stale draft from overwriting an import that reused the ID. Other profiles and connection counters can change without invalidating the draft.
+An [editor revision](../internal/service/documents.go) identifies the name, source and fallback ID originally read for a profile. It survives form and text previews. Saving an existing profile requires the same revision under the manager lock. This prevents a stale draft from overwriting an import that reused the ID or restoring a deleted link. Changing only the fallback updates the index and the live reference without reopening the transport.
 
 ## Starting and stopping a session
 
@@ -69,6 +69,10 @@ An [editor revision](../internal/service/documents.go) identifies the name and s
 The manager serializes mutations. A stop request marks its target before waiting for the management lock. It can cancel an open in progress and prevent a retry while the old transport closes. Stopping all sessions also stops the remainder of an automatic startup group. Reconnecting replaces one session while capture stays open. Stopping the last session closes capture.
 
 In single-connection mode, the same replacement path handles a profile switch. It removes the previous profile ID and publishes the new policy in one route table update. With multiple connections enabled the service checks the other sessions for conflicts and retains them.
+
+[Automatic failover](../internal/service/failover.go) runs after the manager samples all sessions and publishes recovered routes. A slow retry or hook can then run without leaving a recovered profile on its direct route. During an immediate switch, the old route blocks traffic until the service publishes the replacement or rejects the switch. During a scheduled delay or after rejection, the original loss policy applies.
+
+The service validates one replacement at a time and saves the restore group and selection together. A partial automatic startup preserves the previous complete group. The replacement inherits the chain's switch count. The engine's connection timestamp distinguishes continuous recovery from a brief interruption between ticks. An error opening the new transport follows the new profile's policy. The desktop acknowledges rejected switches by event ID. Pending dialogs survive a client restart while the service is running.
 
 The [external IP lookup](../internal/engine/externalip.go) runs asynchronously after confirmation, outside the forwarding and measurement paths. Xray and SOCKS5 use a domain destination on the active outbound. WG and AWG resolve the provider inside the tunnel using profile DNS or, if absent, Cloudflare DNS on that in-memory stack only. The client renders the country flag locally. [Privacy settings and limitations](decisions.md#what-does-the-external-ip-show) apply per machine.
 

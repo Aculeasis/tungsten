@@ -226,13 +226,20 @@ func (s *Session) SubmitError(err error) {
 		return
 	}
 	msg := strings.ToLower(err.Error())
-	for _, part := range []string{"authentication failed", "invalid username or password", "no matching auth method", "failed to authenticate", "auth failed", "authentication rejected", "rejected userpass"} {
+	for _, part := range []string{
+		"authentication failed", "invalid username or password", "no matching auth method",
+		"failed to authenticate", "auth failed", "authentication rejected", "rejected userpass",
+		"auth method not supported", "server rejects account:",
+	} {
 		if strings.Contains(msg, part) {
 			s.transition("error", model.Problem("serverAuth"))
 			return
 		}
 	}
-	for _, part := range []string{"failed to find an available destination", "failed to dial to ", "certificate signed by unknown authority", "certificate has expired"} {
+	for _, part := range []string{
+		"failed to find an available destination", "failed to dial to ", "proxy/socks: unexpected server version:",
+		"certificate signed by unknown authority", "certificate has expired",
+	} {
 		if strings.Contains(msg, part) {
 			s.transition("error", model.Problem("serverUnreachable"))
 			return

@@ -83,6 +83,19 @@ type ownedProfile struct {
 	dst              netip.AddrPort
 	hits             chan hit
 	updates          *mockRelease
+	closePeer        func()
+}
+
+func (p *ownedProfile) save(do ipc.Do) error {
+	saved, err := call[model.Profile](do, model.Request{Method: "save", Mode: "text", Profile: model.Profile{Name: p.name, Source: p.source}})
+	if err != nil {
+		return err
+	}
+	if saved.ID == "" || saved.Name != p.name || saved.Source != p.source || saved.FallbackID != "" {
+		return errors.New("Служба не подтвердила профиль")
+	}
+	p.id = saved.ID
+	return nil
 }
 
 // Cleanup checks both the name and the exact source before stopping or deleting.
@@ -169,16 +182,11 @@ func run(ctx context.Context, do ipc.Do, profiles []ownedProfile, dial dialFunc,
 		}
 		p := &profiles[i]
 		attempted = append(attempted, *p)
-		saved, err := call[model.Profile](do, model.Request{Method: "save", Mode: "text", Profile: model.Profile{Name: p.name, Source: p.source}})
-		if err != nil {
+		if err := p.save(do); err != nil {
 			return fmt.Errorf("Сохранение профиля %d: %w", i+1, err)
 		}
-		if saved.ID == "" || saved.Name != p.name || saved.Source != p.source {
-			return errors.New("Служба не подтвердила профиль")
-		}
-		p.id = saved.ID
-		attempted[len(attempted)-1].id = saved.ID
-		if _, err = do(model.Request{Method: "start", ID: p.id}); err != nil {
+		attempted[len(attempted)-1].id = p.id
+		if _, err := do(model.Request{Method: "start", ID: p.id}); err != nil {
 			return fmt.Errorf("Запуск профиля %d: %w", i+1, err)
 		}
 	}

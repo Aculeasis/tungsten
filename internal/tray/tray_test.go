@@ -75,6 +75,29 @@ func TestNotificationDoesNotExposeProfileData(t *testing.T) {
 	}
 }
 
+func TestFailoverNotification(t *testing.T) {
+	st := model.State{Online: true, Settings: model.DefaultSettings(), Profiles: []model.Summary{
+		{ID: "one", Name: "Example", State: "error"},
+		{ID: "two", Name: "Spare", State: "ready", Active: true},
+	}}
+	for _, lang := range []string{"en", "ru"} {
+		st.Settings.Language, st.Settings.Notifications = lang, true
+		st.FailoverID = "previous"
+		before := summarize(st)
+		st.FailoverID = "next"
+		after := summarize(st)
+		if before.matches(st) || notification(before, after, false) != "" ||
+			notification(before, after, true) != locales.Text(lang, "tray.failover") ||
+			notification(after, after, true) != "" {
+			t.Fatal("failover notice missing, repeated or not localized")
+		}
+		st.Settings.Notifications = false
+		if notification(before, summarize(st), true) != "" {
+			t.Fatal("disabled notifications")
+		}
+	}
+}
+
 func TestSameNameDifferentTypesInMenu(t *testing.T) {
 	st := model.State{Online: true, Settings: model.DefaultSettings(), Profiles: []model.Summary{
 		{ID: "one", Name: "A & B", Kind: "wg", State: "off"},

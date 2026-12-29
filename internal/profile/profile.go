@@ -78,13 +78,12 @@ func parse(name, source string, mode parseMode) (model.Profile, error) {
 }
 
 // Render updates only changed form fields in an existing document. Unknown
-// fields and comments are retained. The ID is supplied by the store.
+// fields and comments are retained. Local IDs stay outside the document.
 func Render(p model.Profile) (model.Profile, error) {
 	if len(p.Options.Rules.Nets) == 0 {
 		return model.Profile{}, model.Problem("networksRequired")
 	}
-	id := p.ID
-	if _, set := p.Fields["DNS"]; !set && id == "" && p.Source == "" && (p.Kind == "socks5" || p.Kind == "xray") {
+	if _, set := p.Fields["DNS"]; !set && p.ID == "" && p.Source == "" && (p.Kind == "socks5" || p.Kind == "xray") {
 		p.Fields = cloneFields(p.Fields)
 		p.Fields["DNS"] = DefaultProxyDNS
 	}
@@ -99,7 +98,7 @@ func Render(p model.Profile) (model.Profile, error) {
 			return model.Profile{}, model.Problem("profileTypeChange")
 		}
 		if reflect.DeepEqual(old.Fields, p.Fields) && reflect.DeepEqual(old.Options, p.Options) {
-			old.ID = id
+			old.ID, old.FallbackID = p.ID, p.FallbackID
 			return old, nil
 		}
 	}
@@ -118,7 +117,7 @@ func Render(p model.Profile) (model.Profile, error) {
 	if err != nil {
 		return model.Profile{}, err
 	}
-	result.ID = id
+	result.ID, result.FallbackID = p.ID, p.FallbackID
 	return result, nil
 }
 

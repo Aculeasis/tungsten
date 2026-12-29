@@ -137,11 +137,18 @@ func TestPartialStartupKeepsRestoreList(t *testing.T) {
 	dir := t.TempDir()
 	m := testManager(t, dir, false)
 	ids := savedPair(t, m)
+	backup := must(t, m, model.Request{Method: "duplicate", ID: ids[0]}).(model.Profile)
+	linkProfiles(t, m, ids[0], backup.ID)
 	// Simulate a preflight failure after the group has passed routing checks.
 	m.find(ids[1]).Native = ""
 	m.autoConnect()
 	if len(m.sessions) != 1 || m.sessions[ids[0]] == nil || m.problems[ids[1]] == nil {
 		t.Fatal("expected one live session and one failed preflight")
+	}
+	must(t, m, model.Request{Method: "stop", ID: backup.ID}) // stale request, no live session
+	failSession(m, ids[0], time.Now())
+	if m.sessions[backup.ID] == nil || !slices.Equal(m.data.Restore, ids) {
+		t.Fatal("a no-op stop or automatic replacement truncated the restore group")
 	}
 	m.Close()
 	next := testManager(t, dir, false)

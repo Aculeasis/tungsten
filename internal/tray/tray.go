@@ -17,6 +17,7 @@ type profile struct {
 
 // snapshot deliberately excludes endpoints, documents, and log messages.
 type snapshot struct {
+	failoverID      string
 	language, theme string
 	notify          bool
 	online          bool
@@ -39,7 +40,8 @@ func selectedExit(st model.State) model.ExternalIP {
 
 func summarize(st model.State) snapshot {
 	s := snapshot{
-		theme: st.Settings.Theme, language: locales.Resolve(st.Settings.Language),
+		failoverID: st.FailoverID,
+		theme:      st.Settings.Theme, language: locales.Resolve(st.Settings.Language),
 		notify: st.Settings.Notifications, online: st.Online, profiles: make([]profile, 0, len(st.Profiles)),
 	}
 	s.selected, s.multi, s.exit = st.Selected, st.Settings.MultiConnect, selectedExit(st)
@@ -49,6 +51,9 @@ func summarize(st model.State) snapshot {
 	return s
 }
 func (s snapshot) matches(st model.State) bool {
+	if s.failoverID != st.FailoverID {
+		return false
+	}
 	if s.theme != st.Settings.Theme || s.selected != st.Selected || s.multi != st.Settings.MultiConnect || s.exit != selectedExit(st) {
 		return false
 	}
@@ -150,6 +155,9 @@ func menuItems(s snapshot) []menuItem {
 func notification(previous, current snapshot, initialized bool) string {
 	if !initialized || !current.notify {
 		return ""
+	}
+	if previous.online && current.failoverID != "" && current.failoverID != previous.failoverID {
+		return locales.Text(current.language, "tray.failover")
 	}
 	old := make(map[string]string, len(previous.profiles))
 	for _, p := range previous.profiles {

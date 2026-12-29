@@ -18,7 +18,7 @@ type Snapshot struct {
 	model.Link
 	State   string
 	Problem *model.UserError
-	Since   int64
+	Since   time.Time
 	Tx, Rx  uint64
 }
 
@@ -33,7 +33,7 @@ type Session struct {
 	mu        sync.RWMutex
 	state     string
 	problem   *model.UserError
-	since     int64
+	since     time.Time
 	tx, rx    atomic.Uint64
 	connected atomic.Bool
 	measure   func() model.Link
@@ -84,7 +84,7 @@ func OpenWithTransport(parent context.Context, p model.Profile, port *udpport.Re
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(parent)
-	s := &Session{ctx: ctx, cancel: cancel, wg: p.Kind == "wg" || p.Kind == "awg", state: "starting", since: time.Now().Unix()}
+	s := &Session{ctx: ctx, cancel: cancel, wg: p.Kind == "wg" || p.Kind == "awg", state: "starting", since: time.Now()}
 	if err = start(s); err != nil {
 		s.Close()
 		return nil, err
@@ -103,7 +103,7 @@ func (s *Session) transition(state string, problem *model.UserError) {
 		return
 	}
 	if s.state != state && state == "connected" {
-		s.since = time.Now().Unix()
+		s.since = time.Now()
 	}
 	s.state, s.problem = state, problem
 	s.connected.Store(state == "connected")

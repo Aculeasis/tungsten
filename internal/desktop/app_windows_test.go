@@ -69,6 +69,21 @@ func TestConflictMessages(t *testing.T) {
 	}
 }
 
+func TestFailoverDialogWithNotificationsOff(t *testing.T) {
+	st := model.State{Profiles: []model.Summary{
+		{ID: "a", Name: "Example 100%", Kind: "wg"}, {ID: "b", Name: "Example 100%", Kind: "socks5"},
+	}}
+	event := model.FailoverEvent{FromID: "a", ToID: "b", Problem: model.Problem("conflictDefault", "Second", "Third")}
+	for _, lang := range []string{"ru", "en"} {
+		st.Settings.Language = lang
+		msg := failoverMessage(st, event)
+		if !strings.Contains(msg, "Example 100% · WG") || !strings.Contains(msg, "Example 100% · SOCKS5") ||
+			!strings.Contains(msg, locales.ErrorText(event.Problem, lang)) || strings.Contains(msg, "%!") {
+			t.Fatal("missing source, target or reason for rejected switch")
+		}
+	}
+}
+
 func TestConflictSnapshotFollowsLanguage(t *testing.T) {
 	issue := model.Problem("conflictApp", "Office · SOCKS5", "Office · Xray", "demo")
 	st := model.State{Settings: model.DefaultSettings(), Profiles: []model.Summary{{ID: "one", State: "error", Problem: issue}}}

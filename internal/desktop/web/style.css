@@ -190,7 +190,7 @@ svg { display: block; flex-shrink: 0 }
 .section-title::after { content: ""; height: 1px; background: var(--line-strong); flex: 1 }
 .details-grid { display: grid; grid-template-columns: minmax(110px, 40%) minmax(0, 1fr); gap: 7px 12px; padding: 3px 0 5px 20px; font-size: 15px; overflow-wrap: anywhere; }
 .subtabs { display: flex; flex-shrink: 0; overflow: auto; border-bottom: 1px solid var(--line-strong); }
-.subtabs button { min-width: 0; flex: 1 1 0; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 5px 4px; gap: 2px; border-bottom: 2px solid transparent; white-space: normal; font-size: 12px; line-height: 1.15; text-align: center; }
+.subtabs button { min-width: min-content; flex: 1 1 0; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 5px 4px; gap: 2px; border-bottom: 2px solid transparent; white-space: normal; font-size: 12px; line-height: 1.15; text-align: center; }
 .subtabs button.active { background: var(--panel); border-bottom-color: var(--accent) }
 .field { display: flex; flex-direction: column; gap: 4px; margin: 0 0 10px; font-size: 13px; }
 .field label { color: var(--muted) }
@@ -444,7 +444,8 @@ svg { display: block; flex-shrink: 0 }
 }
 @media (max-width: 555px) {
   .subtabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .subtabs button { flex-direction: row; gap: 5px; }
+  .subtabs button { min-width: 0; flex-direction: row; gap: 5px; }
+  .subtabs button:last-child:nth-child(odd) { grid-column: 1 / -1; }
   .field-row:has(.check) { flex-wrap: wrap; }
   .field-row:has(.check) > input { flex-basis: 100%; }
   .profile-row { padding-inline: 5px; }

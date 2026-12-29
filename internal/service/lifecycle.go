@@ -14,6 +14,10 @@ import (
 )
 
 func (m *Manager) prepared(p model.Profile) (model.Profile, *routing.Policy, error) {
+	return m.prepareReplacing(p, p.ID)
+}
+
+func (m *Manager) prepareReplacing(p model.Profile, replacing string) (model.Profile, *routing.Policy, error) {
 	if m.offline {
 		return p, nil, model.Problem("connectionService")
 	}
@@ -23,10 +27,12 @@ func (m *Manager) prepared(p model.Profile) (model.Profile, *routing.Policy, err
 	}
 	list := []*routing.Policy{q}
 	for _, a := range m.sessions {
-		if m.data.Settings.MultiConnect && a.source.ID != p.ID {
+		if m.data.Settings.MultiConnect && a.source.ID != replacing {
 			list = append(list, a.policy)
 		}
 	}
+	// If multiple profiles conflict, report the same one on every retry.
+	slices.SortFunc(list[1:], func(a, b *routing.Policy) int { return strings.Compare(a.ID, b.ID) })
 	if err = routing.Check(list); err != nil {
 		return p, nil, err
 	}
@@ -70,39 +76,44 @@ func (m *Manager) prepared(p model.Profile) (model.Profile, *routing.Policy, err
 // The empty key stops the whole group. Other keys affect only one profile.
 func (m *Manager) queueStop(id string) {
 	m.stopMu.Lock()
-	m.stopWaiters[id]++
+	if m.stopWaiters[id] == nil {
+		m.stopWaiters[id] = new(stopWaiter)
+	}
+	m.stopWaiters[id].count++
 	m.stopMu.Unlock()
 	m.interrupt(id)
 }
 
-func (m *Manager) dequeueStop(id string) {
+func (m *Manager) dequeueStop(id string) bool {
 	m.stopMu.Lock()
-	m.stopWaiters[id]--
-	if m.stopWaiters[id] == 0 {
+	defer m.stopMu.Unlock()
+	w := m.stopWaiters[id]
+	w.count--
+	if w.count == 0 {
 		delete(m.stopWaiters, id)
 	}
-	m.stopMu.Unlock()
+	return w.interrupted
 }
 
 func (m *Manager) stopping(id string) bool {
 	m.stopMu.Lock()
 	defer m.stopMu.Unlock()
-	return m.draining.Load() || m.stopWaiters[""] != 0 || m.stopWaiters[id] != 0
+	return m.draining.Load() || m.stopWaiters[""] != nil || m.stopWaiters[id] != nil
 }
 
 // Mutations are serialized, but a Stop request must be able to interrupt
 // a slow PreUp, resolver, or transport open before waiting on that lock.
 func (m *Manager) interrupt(id string) {
-	if op := m.pending.Load(); op != nil && (id == "" || op.id == id) {
+	if op := m.pending.Load(); op != nil && (id == "" || op.id == id || op.fromID == id) {
 		op.cancel()
 	}
 }
 
-func (m *Manager) openingContext(a *active) context.Context {
+func (m *Manager) openingContext(a *active, fromID string) context.Context {
 	ctx, cancel := context.WithCancel(m.ctx)
 	a.cancel = cancel
-	m.pending.Store(&opening{id: a.source.ID, cancel: cancel})
-	if m.stopping(a.source.ID) {
+	m.pending.Store(&opening{id: a.source.ID, fromID: fromID, cancel: cancel})
+	if m.stopping(a.source.ID) || fromID != "" && m.stopping(fromID) {
 		cancel()
 	}
 	return ctx
@@ -140,7 +151,7 @@ func (m *Manager) connect(id string, remember bool) error {
 		}
 		m.capture = c
 	}
-	return m.activate(compiled, policy, remember)
+	return m.activate(compiled, policy, remember, nil)
 }
 
 func closeTransport(a *active) {
@@ -156,22 +167,41 @@ func closeTransport(a *active) {
 
 // A reconnect or single-profile switch replaces its entry without publishing an
 // empty table or unloading the capture shared by the old and new session.
-func (m *Manager) activate(compiled model.Profile, policy *routing.Policy, remember bool) error {
+func (m *Manager) activate(compiled model.Profile, policy *routing.Policy, remember bool, failed *active) error {
 	id := compiled.ID
-	a := &active{source: compiled, policy: policy, last: time.Now(), state: engine.Snapshot{State: "starting", Since: time.Now().Unix()}}
+	now := time.Now()
+	a := &active{source: compiled, policy: policy, last: now, state: engine.Snapshot{State: "starting", Since: now}}
 	a.bypassLAN = m.data.Settings.BypassLAN
 	a.global = !compiled.Options.Local && m.data.Settings.Global
 	if a.global {
 		a.globalRules = m.data.Settings.Rules
 	}
-	ctx := m.openingContext(a)
-	defer m.pending.Store(nil)
+	var fromID string
 	old := m.sessions[id]
-	if !m.data.Settings.MultiConnect {
+	if failed != nil {
+		old = failed
+		fromID = failed.source.ID
+		a.failover.switches = failed.failover.switches + 1
+	} else if !m.data.Settings.MultiConnect {
 		for _, session := range m.sessions {
 			old = session
 		}
 	}
+	ctx := m.openingContext(a, fromID)
+	defer func() {
+		m.pending.Store(nil)
+		// The panel may still display the old profile during an automatic
+		// replacement. A stop for it must not leave the new transport running.
+		if failed != nil && !m.stopping(id) {
+			m.stopMu.Lock()
+			stop := m.stopWaiters[fromID]
+			m.stopMu.Unlock()
+			if stop != nil {
+				m.stop(id)
+				stop.interrupted = true // read under the operation lock
+			}
+		}
+	}()
 	if old != nil {
 		old.state.State = "stopping"
 		m.publish()
@@ -188,31 +218,18 @@ func (m *Manager) activate(compiled model.Profile, policy *routing.Policy, remem
 		m.hook(ctx, old.source, "PostDown")
 	}
 	m.hook(ctx, a.source, "PreUp")
-	if ctx.Err() != nil {
-		return nil
-	}
-	transport, err := m.open(ctx, compiled)
-	if err == nil {
-		a.transport = transport
-	}
+	err := m.openTransport(ctx, a)
 	if ctx.Err() != nil {
 		return nil
 	}
 	if err != nil {
-		// Failures after interception retain the selected loss policy until
-		// manual disconnect or recovery. A preflight failure creates no session.
-		a.state.State = "error"
-		a.state.Problem = model.UserMessage(err)
-		m.schedule(a)
-		m.publishRoutes()
-		m.logProfile(compiled.ID, "error", "Failed to start transport")
+		m.logProfile(id, "error", "Failed to start transport")
 	} else {
-		a.updateToken = storage.NewID()
-		a.state = a.transport.Snapshot()
-		m.publishRoutes()
-		m.logProfile(compiled.ID, "info", "Profile enabled")
-		m.postUp(a)
-		m.updateExternalIP(a, time.Now())
+		if failed != nil && a.state.State != "error" {
+			m.failoverID = storage.NewID()
+			m.logProfile(id, "info", "Switched to fallback profile")
+		}
+		m.logProfile(id, "info", "Profile enabled")
 	}
 	if remember {
 		if e := m.remember(); e != nil {
@@ -228,12 +245,12 @@ func (m *Manager) failure(id string, err error) error {
 	return err
 }
 
-func (m *Manager) stop(id string, shutdown bool) error {
+func (m *Manager) stop(id string) bool {
 	a := m.sessions[id]
 	if a == nil {
 		delete(m.problems, id)
 		m.publish()
-		return nil
+		return false
 	}
 	a.state.State = "stopping"
 	m.publish()
@@ -253,25 +270,14 @@ func (m *Manager) stop(id string, shutdown bool) error {
 	delete(m.problems, id)
 	m.logProfile(a.source.ID, "info", "Profile disabled")
 	m.publish()
-	if !shutdown {
-		return m.remember()
-	}
-	return nil
+	return true
 }
-func (m *Manager) stopAll(shutdown bool) error {
+func (m *Manager) stopAll() {
 	for id := range m.sessions {
-		_ = m.stop(id, true)
+		m.stop(id)
 	}
-	if !shutdown {
-		return m.remember()
-	}
-	return nil
 }
 
-func (m *Manager) schedule(a *active) {
-	a.attempts++
-	a.next = time.Now().Add(time.Duration(min(60, 5<<min(a.attempts-1, 4))) * time.Second)
-}
 func (m *Manager) retry(a *active) {
 	a.finishUp()
 	a.updateToken = ""
@@ -279,32 +285,78 @@ func (m *Manager) retry(a *active) {
 		m.capture.StopProfile(a.source.ID)
 	}
 	closeTransport(a)
-	ctx := m.openingContext(a)
+	ctx := m.openingContext(a, "")
 	defer m.pending.Store(nil)
-	if ctx.Err() != nil {
-		return
+	if m.openTransport(ctx, a) == nil {
+		m.logProfile(a.source.ID, "info", "Reconnecting")
+	}
+}
+
+// First start and retries use the same error policy and route publication.
+// Only the first start runs PreUp and changes the saved group.
+func (m *Manager) openTransport(ctx context.Context, a *active) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	transport, err := m.open(ctx, a.source)
+	if err == nil {
+		a.transport = transport
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	now := time.Now()
 	if err != nil {
 		a.state.Problem = model.UserMessage(err)
 		a.state.State = "error"
-		m.schedule(a)
-		return
+	} else {
+		a.updateToken = storage.NewID()
+		a.state = transport.Snapshot()
+		a.sum = model.Summary{}
+		a.history = qualityWindow{}
+		a.last = now
+		a.next = time.Time{}
 	}
-	a.transport = transport
-	a.updateToken = storage.NewID()
-	a.state = transport.Snapshot()
-	a.sum = model.Summary{}
-	a.history = qualityWindow{}
-	a.last = time.Now()
-	a.next = time.Time{}
-	m.logProfile(a.source.ID, "info", "Reconnecting")
+	if a.state.State == "error" {
+		m.schedule(a, now)
+	}
+	m.publishRoutes()
+	m.postUp(a)
+	m.updateExternalIP(a, now)
+	return err
 }
 func perSecond(delta uint64, elapsed time.Duration) uint64 {
 	if elapsed <= 0 {
 		return 0
 	}
 	return uint64(float64(delta) / elapsed.Seconds())
+}
+
+// Sample once per tick and again before tearing down a failed transport.
+// Return whether routing crossed the error boundary.
+func (m *Manager) observe(a *active, now time.Time) bool {
+	if a.transport == nil {
+		return false
+	}
+	old := a.state.State
+	a.state = a.transport.Snapshot()
+	if old == a.state.State {
+		return false
+	}
+	if a.state.State == "error" {
+		m.schedule(a, now)
+		if a.state.Problem != nil {
+			m.logProfile(a.source.ID, "error", locales.ErrorText(a.state.Problem, "en"))
+		}
+		return true
+	}
+	a.next = time.Time{}
+	a.failover.pending = false
+	if a.state.State == "connected" {
+		a.attempts = 0
+		m.logProfile(a.source.ID, "info", "Connection confirmed")
+	}
+	return old == "error"
 }
 
 func (m *Manager) tick(now time.Time) {
@@ -317,7 +369,7 @@ func (m *Manager) tick(now time.Time) {
 			m.log("error", "Packet capture stopped. Traffic protection is unavailable")
 			m.capture = nil
 			for id := range m.sessions {
-				_ = m.stop(id, true)
+				m.stop(id)
 				m.problems[id] = model.Problem("captureStopped")
 			}
 			m.publish()
@@ -326,32 +378,23 @@ func (m *Manager) tick(now time.Time) {
 		}
 	}
 	changed := false
+	var due []*active
 	for _, a := range m.sessions {
 		if m.stopping(a.source.ID) {
 			continue
 		}
-		if a.transport != nil {
-			next := a.transport.Snapshot()
-			a.history.update(now, &next.Link)
-			if next.State != a.state.State {
-				changed = changed || next.State == "error" || a.state.State == "error"
-				if next.State == "error" {
-					m.schedule(a)
-					if next.Problem != nil {
-						m.logProfile(a.source.ID, "error", locales.ErrorText(next.Problem, "en"))
-					}
-				}
-				if next.State == "connected" {
-					a.attempts = 0
-					a.next = time.Time{}
-					m.logProfile(a.source.ID, "info", "Connection confirmed")
-				}
-			}
-			a.state = next
-		}
-		if a.state.State == "error" && !a.next.IsZero() && !now.Before(a.next) {
-			m.retry(a)
+		if m.observe(a, now) {
 			changed = true
+		}
+		if a.transport != nil {
+			a.history.update(now, &a.state.Link)
+		}
+		if a.state.State == "error" && !now.Before(a.next) {
+			due = append(due, a)
+		}
+		// The transport can disconnect and reconnect between two polls.
+		if (a.failover.switches > 0 || a.failover.rejected != nil) && a.state.State == "connected" && now.Sub(a.state.Since) >= time.Minute {
+			a.failover = failoverState{}
 		}
 		m.postUp(a)
 		m.updateExternalIP(a, now)
@@ -363,8 +406,24 @@ func (m *Manager) tick(now time.Time) {
 			a.last = now
 		}
 	}
+	// Restore recovered routes before a sibling can publish its stopping
+	// state and block on a hook. Replacements can change the session map.
 	if changed {
 		m.publishRoutes()
+	}
+	for _, a := range due {
+		if a.failover.pending {
+			m.tryFailover(a, now)
+			if !a.failover.pending {
+				m.publishRoutes()
+			}
+		} else if !m.stopping(a.source.ID) {
+			if m.observe(a, now) {
+				m.publishRoutes()
+			} else {
+				m.retry(a)
+			}
+		}
 	}
 	// Reuse summaries for inactive profiles and never parse rules or commands on a timer.
 	st := *m.view.Load()
@@ -378,7 +437,7 @@ func (m *Manager) tick(now time.Time) {
 			item.ExternalIP = a.sum.ExternalIP
 			item.State = a.state.State
 			item.Problem = a.state.Problem
-			item.Since = a.state.Since
+			item.Since = a.state.Since.Unix()
 			item.Tx = a.sum.Tx
 			item.Rx = a.sum.Rx
 			item.TxRate = a.sum.TxRate
@@ -453,10 +512,12 @@ func (m *Manager) Run() {
 		select {
 		case <-m.ctx.Done():
 			return
-		case now := <-tick.C:
+		case <-tick.C:
 			if m.op.TryLock() {
 				if !m.closed {
-					m.tick(now)
+					// Resolving a replacement or running a hook may have
+					// delayed this tick. Start delays at observation time.
+					m.tick(time.Now())
 				}
 				m.op.Unlock()
 			}
@@ -472,6 +533,6 @@ func (m *Manager) Close() {
 		return
 	}
 	m.closed = true
-	_ = m.stopAll(true)
+	m.stopAll()
 	m.cancel()
 }

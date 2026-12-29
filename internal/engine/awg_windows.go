@@ -114,6 +114,13 @@ func resolvePeers(parent context.Context, c *conf.Config, lookup func(context.Co
 	return nil
 }
 
+// A late UDP packet can still generate an ICMP reply. Stop the receiver
+// before netstack closes its notification channel.
+func closeWGDevice(d *device.Device) {
+	_ = d.Down()
+	d.Close()
+}
+
 func (s *Session) openWGUsing(c *conf.Config, bind conn.Bind, discovery mtuDiscovery) error {
 	var local, dns []netip.Addr
 	for _, ad := range c.Interface.Addresses {
@@ -164,21 +171,16 @@ func (s *Session) openWGUsing(c *conf.Config, bind conn.Bind, discovery mtuDisco
 		}
 	default:
 	}
-	q := new(wgQuality)
+	q := newWGQuality(c.Interface.MaxHandshakeAttempts, c.Interface.RekeyTimeout)
 	s.measure = func() model.Link {
 		link := q.sample()
 		link.TunnelMTU, _ = dev.MTU()
 		return link
 	}
 	logger := device.NewLogger(device.LogLevelSilent, "")
-	logger.Verbosef = func(format string, args ...any) {
-		if strings.Contains(format, "giving up") {
-			q.gaveUp.Store(true)
-		}
-		q.log(format, args...)
-	}
+	logger.Verbosef = q.log
 	ad := device.NewDevice(batchWGReads(dev, bind.BatchSize()), bind, logger)
-	s.shutdown = ad.Close
+	s.shutdown = func() { closeWGDevice(ad) }
 	if ad.IpcSet(uapi) != nil {
 		return model.Problem("wgStart")
 	}
@@ -260,6 +262,7 @@ func (s *Session) watchWG(ad *device.Device, peers []*device.Peer, q *wgQuality,
 		return ok && p.LatestHandshakeNano() > 0
 	}
 	var latest int64
+	var previousRX uint64
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -283,11 +286,19 @@ func (s *Session) watchWG(ad *device.Device, peers []*device.Peer, q *wgQuality,
 					close(mtu.sized)
 				}
 			}
-			if best > latest {
+			// A confirmed peer can resume on the same session. Only count
+			// actual replies, never handshake requests or a sibling's traffic.
+			rx := s.rx.Load()
+			replied := len(peers) == 1 && latest > 0 && rx > previousRX
+			previousRX = rx
+			if replied {
+				q.replied(peers[0])
+			}
+			timedOut := q.gaveUp.Swap(false)
+			if best > latest || replied && !s.connected.Load() {
 				latest = best
-				q.gaveUp.Store(false)
 				s.transition("connected", nil)
-			} else if q.gaveUp.Swap(false) {
+			} else if timedOut && !replied {
 				s.transition("error", model.Problem("wgTimeout"))
 			}
 		}
