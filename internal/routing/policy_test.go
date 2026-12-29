@@ -66,7 +66,8 @@ func TestSelectionOrder(t *testing.T) {
 	var run func([]Candidate, []*Policy)
 	run = func(cs []Candidate, left []*Policy) {
 		if len(left) == 0 {
-			check(cs, "C:\\Tools\\CHROME.EXE", "10.1.2.3", "both")
+			check(cs, "C:\\Tools\\chrome.exe", "10.1.2.3", "both")
+			check(cs, "C:\\Tools\\CHROME.EXE", "10.1.2.3", "wg")
 			check(cs, "firefox", "10.1.2.3", "wg")
 			check(cs, "firefox", "10.3.2.1", "awg")
 			check(cs, "chrome.exe", "2001:db8::1", "xray")
@@ -111,7 +112,7 @@ func TestExclusionAndOutage(t *testing.T) {
 }
 func TestConflicts(t *testing.T) {
 	a := testPolicy(t, "A", model.Rules{Apps: []string{"one", "two"}})
-	b := testPolicy(t, "B", model.Rules{Apps: []string{"Two.EXE"}})
+	b := testPolicy(t, "B", model.Rules{Apps: []string{"two.exe"}})
 	c := testPolicy(t, "C", model.Rules{})
 	d := testPolicy(t, "D", model.Rules{Nets: []string{"::/0", "0.0.0.0/0"}})
 	for _, list := range [][]*Policy{{a, b}, {c, d}, {a, b, c, d, a, b}} {
@@ -129,6 +130,51 @@ func TestConflicts(t *testing.T) {
 		t.Fatal("domain rule accepted")
 	}
 }
+
+func TestDistinctAppCaseAcrossProfiles(t *testing.T) {
+	for _, names := range [][2]string{{"Chrome.exe", "chrome.exe"}, {`C:\Apps\Demo.exe`, `C:\apps\Demo.exe`}} {
+		a := testPolicy(t, "A", model.Rules{Apps: []string{names[0]}})
+		b := testPolicy(t, "B", model.Rules{Apps: []string{names[1]}})
+		if err := Check([]*Policy{a, b}); err != nil {
+			t.Fatalf("different rules %q and %q conflict: %v", names[0], names[1], err)
+		}
+		cs := []Candidate{{Policy: a}, {Policy: b}}
+		for i, name := range names {
+			if got := Select(cs, name, netip.MustParseAddr("192.0.2.1")); got.ID != cs[i].Policy.ID {
+				t.Errorf("wrong profile for %q: %+v", name, got)
+			}
+		}
+	}
+}
+
+func TestAppConflictExclusions(t *testing.T) {
+	for _, tc := range []struct {
+		claim, exclude string
+		conflict       bool
+	}{
+		{`C:\Programs\Browser`, `C:\Programs`, false},
+		{`C:\Programs\browser.exe`, "browser", false},
+		{`C:\Programs\helper.com`, "helper.com", false},
+		{"browser.exe", "browser", false},
+		{"Browser.exe", "browser", true},
+		{`C:\Apps\Browser.exe`, "browser", true},
+		{"browser.exe.exe", "browser.exe", true},
+		{"browser.exe.exe", "browser.exe.exe", false},
+	} {
+		for _, size := range []int{1, indexThreshold} {
+			exclusions := []string{tc.exclude}
+			for len(exclusions) < size {
+				exclusions = append(exclusions, "other")
+			}
+			a := testPolicy(t, "A", model.Rules{Apps: []string{tc.claim}, ExcludeApps: exclusions})
+			b := testPolicy(t, "B", model.Rules{Apps: []string{tc.claim}})
+			if err := Check([]*Policy{a, b}); (err != nil) != tc.conflict {
+				t.Errorf("claim %q, exclude %q (%d rules): want conflict %t, got %v", tc.claim, tc.exclude, size, tc.conflict, err)
+			}
+		}
+	}
+}
+
 func TestInheritanceAndDNS(t *testing.T) {
 	p := model.Profile{ID: "local", Name: "local", Fields: map[string]string{"DNS": "192.0.2.53, 2001:db8::53"}, Options: model.DefaultOptions()}
 	s := model.DefaultSettings()
@@ -204,7 +250,8 @@ func TestDNSAppPriorityAndExclusions(t *testing.T) {
 	router := netip.MustParseAddr("192.168.10.1")
 	for app, want := range map[string]string{
 		"direct.exe": "", "other.exe": "default", "demo.exe": "name",
-		`C:\Apps\DEMO.exe`: "path", `C:\Other\demo.exe`: "name",
+		`C:\Apps\demo.exe`: "path", `C:\Other\demo.exe`: "name",
+		`C:\Apps\DEMO.exe`: "default", `C:\apps\demo.exe`: "name",
 	} {
 		if got := DNS(cs, app, router); got.ID != want || got.Block {
 			t.Errorf("%q: got %+v, want %q", app, got, want)

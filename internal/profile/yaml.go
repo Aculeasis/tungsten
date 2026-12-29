@@ -5,13 +5,37 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
 	"tungsten/internal/model"
 )
+
+var flowNote = regexp.MustCompile(`(?:!!(?:map|seq)[ \t]+)?[\[{][ \t]*#`)
+
+// yaml.v3 discards the comment immediately after an opening [ or {.
+// Index candidates by the decoder's one-based line and rune column.
+func flowNotes(source string) map[[2]int]string {
+	notes := make(map[[2]int]string)
+	if !strings.Contains(source, "#") || !flowNote.MatchString(source) {
+		return notes
+	}
+	breaks := strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n")
+	for i, line := range strings.Split(breaks.Replace(source), "\n") {
+		column := 1
+		for match := flowNote.FindStringIndex(line); match != nil; match = flowNote.FindStringIndex(line) {
+			column += utf8.RuneCountInString(line[:match[0]])
+			notes[[2]int{i + 1, column}] = line[match[1]-1:]
+			column += match[1] - match[0] // the opener is ASCII
+			line = line[match[1]:]
+		}
+	}
+	return notes
+}
 
 func readDocument(source string) (*yaml.Node, error) {
 	dec := yaml.NewDecoder(strings.NewReader(source))
@@ -23,6 +47,8 @@ func readDocument(source string) (*yaml.Node, error) {
 	if err := dec.Decode(&extra); err != io.EOF {
 		return nil, model.Problem("profileMultiDocument")
 	}
+	var notes map[[2]int]string
+	var recovered []string
 	count := 0
 	var validate func(*yaml.Node, int) error
 	validate = func(n *yaml.Node, depth int) error {
@@ -32,6 +58,15 @@ func readDocument(source string) (*yaml.Node, error) {
 		}
 		if n.Kind == yaml.AliasNode || n.Anchor != "" {
 			return model.Problem("profileAnchors")
+		}
+		// Accept only actual collection openers, never text in a scalar.
+		if n.Style&yaml.FlowStyle != 0 {
+			if notes == nil {
+				notes = flowNotes(source)
+			}
+			if note := notes[[2]int{n.Line, n.Column}]; note != "" {
+				recovered = append(recovered, note)
+			}
 		}
 		if n.Kind == yaml.MappingNode {
 			seen := map[string]bool{}
@@ -52,6 +87,13 @@ func readDocument(source string) (*yaml.Node, error) {
 	}
 	if err := validate(doc.Content[0], 0); err != nil {
 		return nil, err
+	}
+	// The encoder can drop comments on empty or nested collections.
+	if len(recovered) != 0 {
+		if doc.HeadComment != "" {
+			recovered = append(recovered, doc.HeadComment)
+		}
+		doc.HeadComment = strings.Join(recovered, "\n")
 	}
 	return &doc, nil
 }
@@ -201,11 +243,16 @@ func blockStyle(n *yaml.Node) {
 		return
 	}
 	// The YAML encoder drops trailing comments on block collections.
+	// A leading note on the first child can also replace the parent's.
 	if n.LineComment != "" {
-		if n.HeadComment != "" {
-			n.HeadComment += "\n"
+		head := &n.HeadComment
+		if len(n.Content) != 0 && n.Content[0].HeadComment != "" {
+			head = &n.Content[0].HeadComment
 		}
-		n.HeadComment += n.LineComment
+		if *head != "" {
+			*head += "\n"
+		}
+		*head += n.LineComment
 		n.LineComment = ""
 	}
 	n.Style &^= yaml.FlowStyle

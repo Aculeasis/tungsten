@@ -77,9 +77,7 @@ func (idx *ruleIndex) filter(addr netip.Addr, limit int) int {
 }
 
 func (idx *ruleIndex) matchPath(app executable) int {
-	// The Windows owner resolver already returns lowercase paths. ToLower
-	// reuses normal input, while the API also permits mixed-case names.
-	path := strings.ToLower(app.path)
+	path := app.path
 	if idx.apps[strings.TrimSuffix(path, `\`)] > 1 {
 		return 1 << 20
 	}
@@ -93,7 +91,7 @@ func (idx *ruleIndex) matchPath(app executable) int {
 			return score
 		}
 	}
-	if idx.apps[strings.ToLower(app.base)] == 1 {
+	if idx.apps[app.base] == 1 {
 		return 1
 	}
 	return 0

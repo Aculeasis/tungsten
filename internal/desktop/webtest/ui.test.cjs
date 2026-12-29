@@ -206,6 +206,33 @@ test("process picker searches, reloads and distinguishes name rules from full pa
   assert.ok(h.doc.activeElement===h.byLabel("Processes"));
 });
 
+test("process search ignores case but selections preserve distinct names and paths",async ()=>{
+  const h=harness("settings","wg",{language:"en"});
+  await h.settle();
+  const wt=h.window.wt;
+  const items=[
+    {name:"Chrome.exe",path:"C:\\Apps\\Chrome.exe"},
+    {name:"chrome.exe",path:"C:\\Apps\\chrome.exe"},
+    {name:"Chrome.exe",path:"C:\\apps\\Chrome.exe"}
+  ];
+  h.window.wt=async (method,params)=>method==="processes"
+    ? [...items,items[0]].map(p=>({...p,current:true,user:"Test"})) : wt(method,params);
+  h.window.wtEvent("open",{section:"profiles",id:"one",tab:"split"}); await h.settle();
+  for (const [i,full] of [[0,false],[1,false],[0,true],[2,true]]) {
+    h.byLabel("Processes").click(); await h.settle();
+    const box=h.doc.querySelector(".process-dialog");
+    const [filter,,path]=box.querySelectorAll("input");
+    filter.value="CHROME"; filter.dispatch("input");
+    path.checked=full; path.dispatch("change");
+    const rows=box.querySelectorAll(".process-row");
+    assert.equal(rows.length,3);
+    rows.find(row=>row.textContent.endsWith(items[i].path)).dispatch("dblclick");
+    await h.settle();
+  }
+  const rules=h.doc.querySelector(".rule-list").children;
+  assert.deepEqual(Array.from(rules,r=>r.textContent),[items[0].name,items[1].name,items[0].path,items[2].path]);
+});
+
 test("the rule add button is enabled only while its input has nonblank text",async ()=>{
   const h=harness("settings","wg",{language:"en"});
   await h.settle();

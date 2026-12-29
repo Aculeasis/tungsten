@@ -38,7 +38,7 @@ Consider these five active profiles with LAN bypass off. The order in which they
 | `chrome.exe` → `2001:db8::1` | Browser | `chrome.exe` |
 | `other.exe` → `192.0.2.5` | Default | No restrictions |
 
-Within one priority class, the longest network prefix wins first. Application matches then favor the exact executable path, the most specific directory and finally the short name. Short names ignore case and the `.exe` suffix. If no profile matches, Windows handles the traffic.
+Within one priority class, the longest network prefix wins first. Application matches then favor the exact executable path, the most specific directory and finally the short name. Application names, file paths and folders are case-sensitive in both inclusion and exclusion rules. Short names may omit the lowercase `.exe` suffix. If no profile matches, Windows handles the traffic.
 
 To avoid making startup order decide ownership, the service rejects duplicate claims, including two defaults for the same address family. Two WG or AWG profiles also cannot share an explicit nonzero UDP `ListenPort` on the same host. The service checks a startup group's rules before starting its first member. See [selection tests](../internal/routing/policy_test.go) and [port tests](../internal/routing/listenport_test.go).
 

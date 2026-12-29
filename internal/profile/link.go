@@ -20,6 +20,35 @@ func decodeBase64(s string) ([]byte, bool) {
 	return nil, false
 }
 
+// In a whole-link Shadowsocks payload the password is literal. Escape the
+// credentials before URL parsing so %, /, ? and # keep their original meaning.
+func shadowsocksBody(body string) string {
+	encoded, _, _ := strings.Cut(body, "#")
+	if strings.Contains(encoded, "@") {
+		return body // Plain or separately encoded userinfo.
+	}
+	data, ok := decodeBase64(encoded)
+	if !ok {
+		return body
+	}
+	raw := string(data)
+	at := strings.LastIndexByte(raw, '@')
+	// A query or tag may itself be inside the payload and contain @.
+	// Preserve a complete endpoint before it, even for tags like x@y:443.
+	if end := strings.IndexAny(raw, "?#"); end >= 0 && end < at {
+		u, err := url.Parse("ss://" + raw[:end])
+		if err == nil && u.User != nil && u.Hostname() != "" && u.Port() != "" && (u.Path == "" || u.Path == "/") {
+			at = strings.LastIndexByte(raw[:end], '@')
+		}
+	}
+	if at >= 0 {
+		if method, password, ok := strings.Cut(raw[:at], ":"); ok {
+			raw = url.UserPassword(method, password).String() + raw[at:]
+		}
+	}
+	return raw + body[len(encoded):]
+}
+
 func parseLink(name, source string) (model.Profile, error) {
 	scheme, body, _ := strings.Cut(source, "://")
 	scheme = strings.ToLower(scheme)
@@ -92,14 +121,8 @@ func parseLink(name, source string) (model.Profile, error) {
 		}
 		p.Fields["Protocol"] = "vmess"
 	} else {
-		if scheme == "ss" && !strings.Contains(body, "@") {
-			encoded, fragment, hasFragment := strings.Cut(body, "#")
-			if decoded, ok := decodeBase64(encoded); ok {
-				body = string(decoded)
-				if hasFragment {
-					body += "#" + fragment
-				}
-			}
+		if scheme == "ss" {
+			body = shadowsocksBody(body)
 		}
 		u, err := url.Parse(scheme + "://" + body)
 		if err != nil || u.Hostname() == "" || u.Port() == "" || u.User == nil {

@@ -10,6 +10,25 @@ import (
 	"tungsten/internal/profile"
 )
 
+func TestDNSValidatesMappedAddresses(t *testing.T) {
+	for _, ip := range []string{"0.0.0.0", "::", "::ffff:0.0.0.0", "::ffff:0:0", "::ffff:224.0.0.1", "::ffff:192.0.2.53%2"} {
+		req := profileReq(1)
+		req.Profile.Source = "#@wt:DNS = " + ip + "\n" + req.Profile.Source
+		if _, err := parseInput(req.Profile, req.Mode, false); err == nil || model.UserMessage(err).Code != "routeDNS" {
+			t.Errorf("invalid resolver %q accepted or wrong error: %v", ip, err)
+		}
+	}
+	m := testManager(t, t.TempDir(), false)
+	req := profileReq(1)
+	req.Profile.Source = "#@wt:DNS = ::ffff:192.0.2.53\n" + req.Profile.Source
+	p := must(t, m, req).(model.Profile)
+	must(t, m, model.Request{Method: "start", ID: p.ID})
+	query := packet.Flow{App: "app1.exe", Network: "udp", Destination: netip.MustParseAddrPort("192.0.2.1:53")}
+	if got := m.decide(query).Destination; got != netip.MustParseAddrPort("192.0.2.53:53") {
+		t.Errorf("valid mapped resolver did not reach the IPv4 route: %v", got)
+	}
+}
+
 func TestDNSOverridesOnlyMatchingAppsAndSharedQueries(t *testing.T) {
 	m := testManager(t, t.TempDir(), false)
 	req := profileReq(1)
@@ -18,7 +37,7 @@ func TestDNSOverridesOnlyMatchingAppsAndSharedQueries(t *testing.T) {
 		"#@wt:DisallowedApps = other.exe\n" + req.Profile.Source
 	p := must(t, m, req).(model.Profile)
 	must(t, m, model.Request{Method: "start", ID: p.ID})
-	for _, app := range []string{`C:\Tools\APP1.EXE`, `C:\Windows\System32\svchost.exe`, ""} {
+	for _, app := range []string{`C:\Tools\app1.exe`, `C:\Windows\System32\svchost.exe`, ""} {
 		for _, network := range []string{"tcp", "udp"} {
 			for dest, want := range map[string]string{
 				"192.168.1.1:53": "192.0.2.53:53", "[fd00::1]:53": "[2001:db8::53]:53",
@@ -30,7 +49,7 @@ func TestDNSOverridesOnlyMatchingAppsAndSharedQueries(t *testing.T) {
 			}
 		}
 	}
-	for _, app := range []string{"other.exe", "outside.exe"} {
+	for _, app := range []string{"other.exe", "outside.exe", `C:\Tools\APP1.EXE`} {
 		for _, network := range []string{"tcp", "udp"} {
 			for _, dest := range []string{"192.168.1.1:53", "[fd00::1]:53", "203.0.113.53:53"} {
 				r := m.decide(packet.Flow{PID: 456, App: app, Network: network, Destination: netip.MustParseAddrPort(dest)})

@@ -28,6 +28,33 @@ func TestEmptyOptionalURIFieldsAreIgnored(t *testing.T) {
 	}
 }
 
+func TestShadowsocksWholeLinkBase64(t *testing.T) {
+	for _, tc := range []struct{ name, password, encodedSuffix, fragment, wantName string }{
+		{"reserved", "synthetic:/?#@+%", "", "#Example", "Example"},
+		{"percent", "synthetic%23value", "", "#Example", "Example"},
+		{"tag", "synthetic", "", "#Lab@Home", "Lab@Home"},
+		{"encoded tag", "synthetic", "#Lab@Home:443", "", "Lab@Home:443"},
+		{"encoded query", "synthetic", "?type=ws&path=user@edge.example:443", "#Example", "Example"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := "aes-128-gcm:" + tc.password + "@proxy.example:8388" + tc.encodedSuffix
+			p, err := ParseNew("", "ss://"+base64.StdEncoding.EncodeToString([]byte(raw))+tc.fragment)
+			if err != nil || p.Name != tc.wantName || p.Fields["Password"] != tc.password ||
+				p.Fields["Method"] != "aes-128-gcm" || p.Fields["Server"] != "proxy.example" || p.Fields["Port"] != "8388" {
+				t.Fatal("base64 import changed the credentials, endpoint or name", err)
+			}
+			p.Fields["Server"] = "other.example"
+			q, err := Render(p)
+			if err != nil || q.Fields["Password"] != tc.password || q.Fields["Server"] != p.Fields["Server"] {
+				t.Fatal("credentials changed after editing the server", err)
+			}
+			if _, err := core.LoadConfig("json", strings.NewReader(q.Native)); err != nil {
+				t.Fatal("Xray rejected edited Shadowsocks configuration")
+			}
+		})
+	}
+}
+
 func compiledStream(t *testing.T, native string) *internet.StreamConfig {
 	t.Helper()
 	cfg, err := core.LoadConfig("json", strings.NewReader(native))

@@ -5,10 +5,44 @@ package packet
 import (
 	"encoding/binary"
 	"net/netip"
+	"os"
 	"testing"
 
 	"golang.org/x/sys/windows"
 )
+
+func TestProcessNamePreservesCase(t *testing.T) {
+	want, err := os.Executable()
+	if err != nil {
+		t.Fatal("cannot read test executable name")
+	}
+	owners := newOwners()
+	for range 2 {
+		if got := owners.processName(uint32(os.Getpid())); got != want {
+			t.Fatal("image name or cached path differs from the original spelling")
+		}
+	}
+}
+
+func socketConnect(key flowKey, endpoint uint64, pid uint32, at int64) divertAddress {
+	socket := divertAddress{Flags: 4 << 8, Timestamp: at}
+	d := socket.Data[:]
+	binary.LittleEndian.PutUint64(d, endpoint)
+	binary.LittleEndian.PutUint32(d[16:], pid)
+	for i, ip := range []netip.Addr{key.source.Addr(), key.destination.Addr()} {
+		a := ip.As16()
+		for j := range 4 {
+			binary.LittleEndian.PutUint32(d[20+i*16+4*j:], binary.BigEndian.Uint32(a[12-4*j:]))
+		}
+	}
+	binary.LittleEndian.PutUint16(d[52:], key.source.Port())
+	binary.LittleEndian.PutUint16(d[54:], key.destination.Port())
+	d[56] = 17
+	if key.network == "tcp" {
+		d[56] = 6
+	}
+	return socket
+}
 
 func TestSocketTupleReusedByAnotherProcess(t *testing.T) {
 	owners := newOwners()
@@ -27,19 +61,8 @@ func TestSocketTupleReusedByAnotherProcess(t *testing.T) {
 	if c.flows[key] != before || before.ctx.Err() != nil {
 		t.Fatal("same owner interrupted")
 	}
-	socket := divertAddress{Flags: 4 << 8}
+	socket := socketConnect(key, 100, 234, 0)
 	d := socket.Data[:]
-	binary.LittleEndian.PutUint64(d, 100)
-	binary.LittleEndian.PutUint32(d[16:], 234)
-	for i, ip := range []netip.Addr{key.source.Addr(), key.destination.Addr()} {
-		a := ip.As16()
-		for j := range 4 {
-			binary.LittleEndian.PutUint32(d[20+i*16+4*j:], binary.BigEndian.Uint32(a[12-4*j:]))
-		}
-	}
-	binary.LittleEndian.PutUint16(d[52:], key.source.Port())
-	binary.LittleEndian.PutUint16(d[54:], key.destination.Port())
-	d[56] = 17
 	observed, pid := owners.observe(socket)
 	if observed != key || pid != 234 {
 		t.Fatal("invalid CONNECT event")

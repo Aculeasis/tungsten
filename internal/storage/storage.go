@@ -50,8 +50,8 @@ func (m manifest) metadata() Data {
 	return Data{Settings: m.Settings, Selected: m.Selected, Restore: m.Restore, Approvals: m.Approvals}
 }
 
-// ErrRecoveryRequired means the index was committed but cleanup is incomplete,
-// or recovery could not safely finish. The caller must reload before proceeding.
+// ErrRecoveryRequired means rollback, cleanup or recovery could not safely
+// finish. The caller must reload before proceeding.
 var ErrRecoveryRequired = errors.New("storage recovery required")
 
 // NewID returns a random 128-bit identifier.
@@ -403,7 +403,7 @@ func needsCleanup(dir string, keep []record) (bool, error) {
 // Save writes new payloads first and commits by replacing the index. Existing
 // payloads are reused when their source and encryption mode have not changed.
 // The caller must serialize calls and protect the directory with Windows ACLs.
-func Save(dir string, d Data) error {
+func Save(dir string, d Data) (saveErr error) {
 	if len(d.Profiles) > model.MaxProfilesPerImport {
 		return errors.New("too many profiles")
 	}
@@ -465,6 +465,14 @@ func Save(dir string, d Data) error {
 		if !committed {
 			for _, f := range created {
 				_ = os.Remove(filepath.Join(dir, f))
+			}
+			// A failed switch away from DPAPI can leave plaintext even if
+			// writeNew failed before adding a file to created. Require Load
+			// to finish cleanup against the committed encrypted index.
+			if old.Settings.Encryption && !d.Settings.Encryption {
+				if stale, err := needsCleanup(dir, old.Profiles); err != nil || stale {
+					saveErr = fmt.Errorf("%w: cannot discard uncommitted plaintext", ErrRecoveryRequired)
+				}
 			}
 		}
 	}()

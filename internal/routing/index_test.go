@@ -9,6 +9,45 @@ import (
 	"tungsten/internal/model"
 )
 
+func TestAppRuleCase(t *testing.T) {
+	addr := netip.MustParseAddr("192.0.2.1")
+	for _, tc := range []struct{ rule, match, other string }{
+		{"Chrome.exe", `C:\Apps\Chrome.exe`, `D:\Apps\chrome.exe`},
+		{"Chrome", "Chrome.exe", "CHROME.exe"},
+		{"Chrome.EXE", "Chrome.EXE", "Chrome.exe"},
+		{"ΑΡΗΣ.exe", "ΑΡΗΣ.exe", "αρησ.exe"},
+		{"αρης.exe", "αρης.exe", "αρησ.exe"},
+		{`C:/Apps/Chrome.exe`, `C:\Apps\Chrome.exe`, `C:\Apps\chrome.exe`},
+		{`C:\Apps\Chrome.exe`, `C:\Apps\Chrome.exe`, `C:\apps\Chrome.exe`},
+		{`C:\Apps`, `C:\Apps\Bin\Chrome.exe`, `C:\apps\Bin\Chrome.exe`},
+	} {
+		for _, size := range []int{1, indexThreshold - 1, indexThreshold, indexThreshold + 1} {
+			rules := []string{tc.rule}
+			for len(rules) < size {
+				rules = append(rules, fmt.Sprintf("helper%d.exe", len(rules)))
+			}
+			for _, exclude := range []bool{false, true} {
+				r := model.Rules{Apps: rules}
+				if exclude {
+					r = model.Rules{ExcludeApps: rules}
+				}
+				p := testPolicy(t, "test", r)
+				p.Failure = "block"
+				cs := []Candidate{{Policy: p, Failed: true}}
+				for _, name := range []string{tc.match, tc.other} {
+					want := Result{}
+					if (name == tc.match) != exclude {
+						want = Result{ID: p.ID, Block: true}
+					}
+					if got := Select(cs, name, addr); got != want {
+						t.Errorf("rule %q, app %q, size %d, exclude %t: got %+v, want %+v", tc.rule, name, size, exclude, got, want)
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestCompiledRulesAgreeWithLinearScan(t *testing.T) {
 	var linear ruleIndex
 	appStrings := []string{`C:\`, `D:\Программы`, `D:\Программы\Проект`, `D:\Программы\Проект\Хост.exe`, `\\server\tools`, "chat.exe", "хост"}

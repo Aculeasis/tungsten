@@ -39,6 +39,12 @@ func (m *Manager) prepared(p model.Profile) (model.Profile, *routing.Policy, err
 		nets := routing.Effective(p, m.data.Settings).Nets
 		if !slices.Equal(nets, p.Options.Rules.Nets) {
 			if strings.Count(strings.ToLower(p.Native), "[peer]") != 1 {
+				// List order doesn't assign networks to peers. If only the
+				// order differs, keep every original AllowedIPs line intact.
+				if len(nets) == len(p.Options.Rules.Nets) &&
+					slices.Equal(slices.Sorted(slices.Values(nets)), slices.Sorted(slices.Values(p.Options.Rules.Nets))) {
+					return p, q, nil
+				}
 				return p, nil, model.Problem("wgPeerNetworks")
 			}
 			var out strings.Builder

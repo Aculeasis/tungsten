@@ -721,6 +721,33 @@ func TestProxyDirectives(t *testing.T) {
 	}
 }
 
+func TestProxyCommentsAfterFlowOpeners(t *testing.T) {
+	const source = "outbounds: [ #@wt:OnFailure = block\n" +
+		"  # intro\n" +
+		"  {protocol: socks, tag: 'Пример [ #@wt:LocalRules = false', settings: {  #@wt:AllowedApps = demo.exe\n" +
+		"    address: proxy.example, port: 1080}, streamSettings: { #@wt:BypassLanTraffic = true\n  }}] #@wt:DNS = 192.0.2.53\n"
+	check := func(p model.Profile, err error) model.Profile {
+		t.Helper()
+		if err != nil || p.Native == "" || p.Options.OnFailure != "block" || p.Fields["DNS"] != "192.0.2.53" ||
+			!reflect.DeepEqual(p.Options.Rules.Apps, []string{"demo.exe"}) || p.Options.BypassLAN != "on" || !p.Options.Local {
+			t.Fatal("lost a flow comment or interpreted a scalar as a directive", err)
+		}
+		for _, note := range []string{"#@wt:OnFailure", "#@wt:AllowedApps", "#@wt:BypassLanTraffic", "# intro"} {
+			if strings.Count(p.Source, note) != 1 {
+				t.Errorf("missing or duplicate comment %s", note)
+			}
+		}
+		return p
+	}
+	for _, newline := range []string{"\n", "\r\n"} {
+		p := check(ParseNew("Test", strings.ReplaceAll(source, "\n", newline)))
+		p = check(Parse(p.Name, p.Source))
+		p.Fields["Port"] = "1081"
+		p = check(Render(p))
+		check(Parse(p.Name, p.Source))
+	}
+}
+
 func TestProxyCommentRoundTrip(t *testing.T) {
 	p := newProfile("Test")
 	p.Kind = "xray"

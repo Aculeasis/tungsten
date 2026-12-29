@@ -95,7 +95,7 @@ type Capture struct {
 	fragments       map[fragmentKey]fragmentState
 	outputFragments map[fragmentKey]fragmentState
 	udpMark         uint32      // protected by mu
-	ownerEvents     [256]uint64 // CONNECT during attribution, indexed by low port byte
+	ownerEvents     [256]uint64 // socket events during attribution, indexed by low port byte
 	generation      uint64
 	err             error
 	stopOnce        sync.Once
@@ -317,9 +317,29 @@ func (c *Capture) readSockets(owners *owners) {
 			c.fail("receive socket events", err)
 			return
 		}
-		if key, pid := owners.observe(addr); pid != 0 {
-			c.retireOtherOwner(key, pid)
-		}
+		c.handleSocket(owners, addr)
+	}
+}
+
+func (c *Capture) handleSocket(owners *owners, addr divertAddress) {
+	key, pid := owners.observe(addr)
+	if pid == 0 {
+		return
+	}
+	if addr.event() == eventConnect {
+		c.retireOtherOwner(key, pid)
+		return
+	}
+	// Only paired UDP closes reach here. The next owner can send without
+	// a CONNECT. Invalidate cached decisions, including an in-flight lookup,
+	// but don't cancel a relay still sending the socket's last datagram.
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ownerEvents[byte(key.source.Port())]++
+	s := c.flows[key]
+	if s != nil && s.flow.PID == pid && (s.route.Profile == "" || s.route.Block) &&
+		s.addr.Timestamp > 0 && s.addr.Timestamp < addr.Timestamp {
+		c.forgetLocked(key, s)
 	}
 }
 
@@ -521,7 +541,7 @@ func (c *Capture) classifyPacket(b []byte, addr *divertAddress) bool {
 				r = Route{Block: true}
 			}
 			c.mu.Lock()
-			// A CONNECT can race both identification and policy evaluation
+			// A socket event can race identification and policy evaluation
 			// before there is an entry for the socket reader to retire. A
 			// collision in this small table only causes a fresh lookup.
 			if current := c.ownerEvents[byte(key.source.Port())]; events != current {

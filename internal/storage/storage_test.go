@@ -227,6 +227,54 @@ func TestEncryptionCleanupFailureRequiresRecovery(t *testing.T) {
 	}
 }
 
+func TestFailedDecryptionRollbackRequiresRecovery(t *testing.T) {
+	dir, d, _ := plainStoreForEncryption(t)
+	d.Settings.Encryption = true
+	if err := Save(dir, d); err != nil {
+		t.Fatal(err)
+	}
+	encrypted := payload(t, dir)
+	d.Settings.Encryption = false
+
+	// Windows cannot replace the open index. A complete rollback
+	// should still report an ordinary save error.
+	index, err := os.Open(filepath.Join(dir, indexName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer index.Close()
+	if err := Save(dir, d); err == nil || errors.Is(err, ErrRecoveryRequired) {
+		t.Fatal("expected a failed commit with a complete rollback", err)
+	}
+
+	// Simulate a staged plaintext file that rollback could not delete.
+	orphan := filepath.Join(dir, "p-"+NewID()+".yaml")
+	if err := os.WriteFile(orphan, []byte(d.Profiles[0].Source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		locked, err := os.Open(orphan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer locked.Close()
+		if err := Save(dir, d); !errors.Is(err, ErrRecoveryRequired) {
+			t.Fatal("failed rollback left plaintext without signalling recovery", err)
+		}
+		if _, err := Load(dir); !errors.Is(err, ErrRecoveryRequired) {
+			t.Fatal("recovery succeeded while plaintext was locked", err)
+		}
+	}()
+	got, err := Load(dir)
+	if err != nil || !got.Settings.Encryption || len(got.Profiles) != 1 || got.Profiles[0].Source != d.Profiles[0].Source ||
+		payload(t, dir) != encrypted {
+		t.Fatal("recovery lost the committed encrypted profile", err)
+	}
+	if stale, err := needsCleanup(dir, []record{{File: encrypted}}); err != nil || stale {
+		t.Fatal("recovery left uncommitted plaintext", err)
+	}
+}
+
 func TestRejectDuplicateNameWithinKind(t *testing.T) {
 	dir, d := metadataFixture(t, 2)
 	d.Profiles[1].Name = strings.ToUpper(d.Profiles[0].Name)

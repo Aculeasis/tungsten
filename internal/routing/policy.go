@@ -42,7 +42,7 @@ func normalize(s string) string {
 	if s == "" {
 		return ""
 	}
-	return strings.ToLower(filepath.Clean(s))
+	return filepath.Clean(s)
 }
 func apps(list []string) ([]string, error) {
 	var out []string
@@ -144,10 +144,11 @@ func Compile(p model.Profile, s model.Settings) (*Policy, error) {
 			continue
 		}
 		ip, e := netip.ParseAddr(strings.TrimSpace(str))
-		if e != nil || ip.Zone() != "" || ip.IsUnspecified() || ip.IsMulticast() {
+		resolver := ip.Unmap()
+		if e != nil || ip.Zone() != "" || resolver.IsUnspecified() || resolver.IsMulticast() {
 			return nil, model.Problem("routeDNS")
 		}
-		q.Resolvers = append(q.Resolvers, ip.Unmap())
+		q.Resolvers = append(q.Resolvers, resolver)
 	}
 	return q, nil
 }
@@ -231,7 +232,16 @@ func conflict(a, b *Policy) error {
 			seen[v] = true
 		}
 		for _, v := range b.apps {
-			if seen[v] && a.excluded.application(a.excludedApps, identify(v)) == 0 && b.excluded.application(b.excludedApps, identify(v)) == 0 {
+			if !seen[v] {
+				continue
+			}
+			// apps already stripped one .exe from short names. Stripping
+			// another here would check exclusions for a different process.
+			claim := executable{path: v, base: v}
+			if strings.Contains(v, `\`) {
+				claim = identify(v)
+			}
+			if a.excluded.application(a.excludedApps, claim) == 0 && b.excluded.application(b.excludedApps, claim) == 0 {
 				app = v
 				break
 			}
@@ -280,15 +290,11 @@ func identify(s string) executable {
 		return executable{}
 	}
 	// Windows already supplies an absolute image path. Clean only user-style
-	// paths, then compare in-place instead of allocating a lowercase copy.
+	// paths and preserve the spelling reported by the process picker.
 	if strings.Contains(s, "/") || strings.Contains(s, "\\.") {
 		s = filepath.Clean(s)
 	}
-	base := filepath.Base(s)
-	if len(base) > 4 && strings.EqualFold(base[len(base)-4:], ".exe") {
-		base = base[:len(base)-4]
-	}
-	return executable{s, base}
+	return executable{s, strings.TrimSuffix(filepath.Base(s), ".exe")}
 }
 
 func (idx *ruleIndex) application(list []string, app executable) int {
@@ -304,12 +310,12 @@ func (idx *ruleIndex) application(list []string, app executable) int {
 		dir := strings.TrimSuffix(pat, "\\")
 		switch {
 		case !strings.Contains(pat, "\\"):
-			if strings.EqualFold(app.base, pat) {
+			if app.base == pat {
 				score = 1
 			}
-		case strings.EqualFold(app.path, pat):
+		case app.path == pat:
 			score = 1 << 20
-		case len(app.path) > len(dir) && app.path[len(dir)] == '\\' && strings.EqualFold(app.path[:len(dir)], dir):
+		case len(app.path) > len(dir) && app.path[len(dir)] == '\\' && strings.HasPrefix(app.path, dir):
 			score = 2 + len(pat)
 		}
 		if score > best {
@@ -421,7 +427,9 @@ func selectRoute(cs []Candidate, exe executable, addr netip.Addr, localDNS bool)
 func DNS(cs []Candidate, app string, addr netip.Addr) Result {
 	exe := identify(app)
 	addr = addr.Unmap()
-	if app == "" || strings.EqualFold(exe.base, "svchost") {
+	// Windows DNS Client detection is independent of user-defined app rules.
+	if app == "" || strings.EqualFold(exe.base, "svchost") ||
+		len(exe.base) == len("svchost.exe") && strings.EqualFold(filepath.Base(exe.path), "svchost.exe") {
 		for _, c := range cs {
 			if len(c.Policy.Resolvers) != 0 && !(c.Failed && c.Policy.Failure == "fallback") {
 				return result(c)

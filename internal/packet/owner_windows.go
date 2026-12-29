@@ -25,9 +25,10 @@ var (
 )
 
 type socketHint struct {
-	pid      uint32
-	endpoint uint64
-	at       int64
+	pid       uint32
+	endpoint  uint64
+	at        int64
+	connected int64 // WinDivert timestamp, independent of the hint's local TTL
 }
 
 type owners struct {
@@ -50,6 +51,13 @@ func newOwners() *owners {
 	return &owners{hints: make(map[flowKey]socketHint), endpoints: make(map[uint64]flowKey), names: make(map[uint32]processInfo)}
 }
 
+const (
+	eventConnect = 4
+	eventClose   = 7
+)
+
+// Return the owner for a CONNECT or a paired UDP CLOSE. The driver may
+// omit the remote address on CLOSE, so recover the tuple from its endpoint.
 func (o *owners) observe(a divertAddress) (key flowKey, pid uint32) {
 	d := a.Data[:]
 	endpoint := binary.LittleEndian.Uint64(d[:8])
@@ -58,15 +66,26 @@ func (o *owners) observe(a divertAddress) (key flowKey, pid uint32) {
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if old, ok := o.endpoints[endpoint]; ok {
-		if h, ok := o.hints[old]; ok && h.endpoint == endpoint {
-			delete(o.hints, old)
+	if old, known := o.endpoints[endpoint]; known {
+		h := o.hints[old]
+		if h.endpoint != endpoint || a.Timestamp < h.connected {
+			return
 		}
+		// A new CONNECT replaces this binding even when its address is
+		// unspecified and cannot be used for a new hint.
+		delete(o.hints, old)
 		delete(o.endpoints, endpoint)
+		if a.event() == eventClose {
+			// A System CONNECT alone cannot confirm socket ownership.
+			if old.network == "udp" && h.connected > 0 && a.Timestamp > h.connected && h.pid != 4 {
+				return old, h.pid
+			}
+			return
+		}
 	}
-	if a.event() != 4 {
+	if a.event() != eventConnect {
 		return
-	} // CONNECT only, including UDP connect.
+	}
 	protocol := ""
 	switch d[56] {
 	case 6:
@@ -81,15 +100,18 @@ func (o *owners) observe(a divertAddress) (key flowKey, pid uint32) {
 		return
 	}
 	key = flowKey{protocol, netip.AddrPortFrom(src, binary.LittleEndian.Uint16(d[52:54])), netip.AddrPortFrom(dst, binary.LittleEndian.Uint16(d[54:56]))}
+	if previous, ok := o.hints[key]; ok {
+		if a.Timestamp < previous.connected {
+			return flowKey{}, 0
+		}
+		delete(o.endpoints, previous.endpoint)
+	}
 	pid = binary.LittleEndian.Uint32(d[16:20])
 	if len(o.hints) >= 8192 {
 		clear(o.hints)
 		clear(o.endpoints)
 	}
-	if old, ok := o.hints[key]; ok {
-		delete(o.endpoints, old.endpoint)
-	}
-	o.hints[key] = socketHint{pid, endpoint, nowNanos()}
+	o.hints[key] = socketHint{pid: pid, endpoint: endpoint, at: nowNanos(), connected: a.Timestamp}
 	o.endpoints[endpoint] = key
 	return
 }
@@ -105,8 +127,11 @@ func (o *owners) hint(f Flow) uint32 {
 	// Socket events can arrive late or be lost. Only use fresh hints as a
 	// fallback while the authoritative IP Helper table catches up.
 	if nowNanos()-h.at > 250_000_000 {
-		delete(o.hints, key)
-		delete(o.endpoints, h.endpoint)
+		// Expired UDP hints can still pair a later CLOSE with its CONNECT.
+		if key.network != "udp" {
+			delete(o.hints, key)
+			delete(o.endpoints, h.endpoint)
+		}
 		return 0
 	}
 	return h.pid
@@ -190,7 +215,7 @@ func (o *owners) processName(pid uint32) string {
 	if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &size); err != nil || size > uint32(len(buf)) {
 		return ""
 	}
-	name := strings.ToLower(strings.ReplaceAll(windows.UTF16ToString(buf[:size]), "/", `\`))
+	name := strings.ReplaceAll(windows.UTF16ToString(buf[:size]), "/", `\`)
 	o.mu.Lock()
 	if len(o.names) >= 8192 {
 		clear(o.names)

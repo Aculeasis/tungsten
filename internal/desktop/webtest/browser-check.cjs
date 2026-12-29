@@ -370,6 +370,11 @@ async function checkUpdateUI(page,language,scale) {
             const address=page.locator('input[aria-describedby="help-allowedNets"]');
             assert.ok(await address.evaluate(el=>el===document.activeElement && el.selectionEnd===el.value.length));
             await address.press("Escape");
+            for (const key of ["allowedApps","excludeApps"]) {
+              await page.locator('h2 [data-help="'+key+'"]').hover();
+              await checkHelp(key,language==="ru"?/Регистр важен\./:/Case-sensitive\./);
+              await page.screenshot({path:path.join(out,`${key}-${language}-${scale}.png`)});
+            }
             await page.locator('h2 [data-help="allowedNets"]').hover();
             await checkHelp("allowedNets",/0\.0\.0\.0\/0.*::\/0/);
             await page.screenshot({path:path.join(out,`networks-${language}-${scale}.png`)});

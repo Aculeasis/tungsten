@@ -1469,8 +1469,9 @@
         const unique=new Map();
         for (const p of processes) {
           const user=p.user || "", path=p.path || "";
-          const search=[p.name,user,path].join("\n").toLowerCase();
-          const key=p.current+"\n"+search;
+          const identity=[p.name,user,path].join("\n");
+          const key=p.current+"\n"+identity;
+          const search=identity.toLowerCase();
           if (!unique.has(key) || p.icon) unique.set(key,{...p,user,path,search});
         }
         data=[...unique.values()]; message="";

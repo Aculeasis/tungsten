@@ -15,6 +15,30 @@ import (
 	"tungsten/internal/storage"
 )
 
+func TestMultiPeerReorderedRoutes(t *testing.T) {
+	key := func(v byte) string { return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{v}, 32)) }
+	src := "[Interface]\n#@wt:LocalRules = false\nPrivateKey = " + key(1) + "\nAddress = 192.0.2.5/32, 2001:db8::5/128\n" +
+		"[Peer]\nPublicKey = " + key(2) + "\nEndpoint = 192.0.2.10:51820\nAllowedIPs = ::/0\n" +
+		"[Peer]\nPublicKey = " + key(3) + "\nEndpoint = 192.0.2.11:51820\nAllowedIPs = 0.0.0.0/0\n"
+	m := testManager(t, t.TempDir(), false)
+	p := must(t, m, model.Request{Method: "save", Mode: "text", Profile: model.Profile{Name: "Routes", Source: src}}).(model.Profile)
+	must(t, m, model.Request{Method: "start", ID: p.ID})
+	live := m.sessions[p.ID].source
+	if live.Native == "" || live.Native != p.Native || !slices.Equal(live.Options.Rules.Nets, []string{"::/0", "0.0.0.0/0"}) ||
+		!slices.Equal(m.data.Settings.Rules.Nets, model.DefaultRules().Nets) {
+		t.Fatal("startup changed peer assignments or sorted the saved rules in place")
+	}
+	must(t, m, model.Request{Method: "stop", ID: p.ID})
+	for _, nets := range [][]string{{"::/0", "192.0.2.0/24"}, {"::/0", "::/0"}, {"::/0"}} {
+		s := m.data.Settings
+		s.Global, s.Rules.Nets = true, nets
+		must(t, m, model.Request{Method: "settings", Settings: s})
+		if _, err := m.Call(model.Request{Method: "start", ID: p.ID}, false); err == nil || model.UserMessage(err).Code != "wgPeerNetworks" || m.capture != nil {
+			t.Fatalf("changed multi-peer routes reached capture or wrong error: %v", err)
+		}
+	}
+}
+
 func TestRestoreOldNetworksIncludingIncompletePeer(t *testing.T) {
 	const wgPath = "profiles/wg/Incomplete.conf"
 	s := model.DefaultSettings()
