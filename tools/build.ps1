@@ -8,16 +8,19 @@ param(
     [string] $UpdatePublicKey,
     [switch] $Zip,
     [switch] $Setup,
+    [switch] $VMClient,
     [switch] $TrafficCheck,
     [switch] $Test
 )
 
 Set-StrictMode -Version Latest
 $package = $Zip -or $Setup
-if ($TrafficCheck -and $package) { throw 'The VM probe cannot be distributed.' }
+if ($VMClient -and $TrafficCheck) { throw 'Build the VM client and probe separately.' }
+$vmBuild = $VMClient -or $TrafficCheck
+if ($vmBuild -and $package) { throw 'VM test builds cannot be distributed.' }
 # Only dist\Tungsten is a side-by-side build. The VM probe upgrades a
 # regular Portable installation and must use the release service name.
-$dev = -not ($package -or $TrafficCheck)
+$dev = -not ($package -or $vmBuild)
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $buildEnvironment = @{
@@ -297,7 +300,7 @@ try {
         Invoke-GoTool vet @flags ./...
     } else {
         Invoke-GoTool test @flags -count=1 ./internal/locales
-        Invoke-GoTool test @flags -count=1 -run '^(TestWGMeasurements|TestWGAdaptiveMTU|TestPackagedFilters)$' ./internal/engine ./internal/packet
+        Invoke-GoTool test @flags -count=1 -run '^(TestWGMeasurements|TestWGAdaptiveMTU|TestWGRelayConnection|TestPackagedFilters)$' ./internal/engine ./internal/packet
     }
     $flags += @('-trimpath','-buildvcs=false')
     $ld = "-ldflags=-s -w -H=windowsgui -buildid= -X tungsten/internal/model.Version=$Version"
@@ -344,9 +347,10 @@ try {
             throw "Unexpected product name in $name"
         }
     }
-    if ($TrafficCheck) {
-        Write-Output "Isolated VM probe package: $stage"
-        $work = $null # This separate package is the output of the probe build.
+    if ($vmBuild) {
+        $kind = if ($TrafficCheck) { 'probe' } else { 'client' }
+        Write-Output "Isolated VM $kind package: $stage"
+        $work = $null # Keep only the requested VM build, separate from Dev.
         return
     }
     # Keep one stable launch path for local tests. Only release builds need

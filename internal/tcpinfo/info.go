@@ -34,4 +34,7 @@ func TimeoutDelta(before, after Info) (uint32, bool) {
 // transport connection, before wrapping it in TLS or another proxy protocol.
 // Closing the connection concurrently is safe. Unsupported wrappers and
 // non-TCP sockets return an error.
-func Sample(conn net.Conn) (Info, error) { return sample(conn) }
+func Sample(conn net.Conn) (Info, error) {
+	var s Sampler
+	return s.Sample(conn)
+}

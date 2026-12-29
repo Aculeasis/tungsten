@@ -6,6 +6,7 @@
 - Work on Windows 11 x64 in PowerShell 7. Start with [README](README.md). Consult [architecture](docs/architecture.md) and [design decisions](docs/decisions.md) as needed.
 - Use synthetic data. Keep secrets, profiles and personal details out of logs, fixtures and commits. Never run imported commands in tests.
 - Only install or control services, load drivers, capture traffic or change system networking in an isolated disposable VM. Preserve the owner's connection.
+- Use the remote Proxmox lab for VM tests when available (local runbook `.research/TUNGSTEN-VM.md`). Never shut down the Proxmox host. It cannot power itself back on after a normal shutdown and requires an on-site visit. Stop only the test VMs.
 - Use original code and assets.
 - Never modify README.md or README.ru.md unless explicitly requested.
 - Keep both READMEs aligned when editing them.

@@ -97,7 +97,8 @@ type tcpTracker struct {
 	dirty      bool
 	closed     bool
 	sampleMu   sync.Mutex
-	totals     tcpTotals // protected by sampleMu, never held during dial
+	sampler    tcpinfo.Sampler // protected by sampleMu, including beforeClose
+	totals     tcpTotals       // protected by sampleMu, never held during dial
 	lastSample time.Time
 	cached     atomic.Pointer[model.Link]
 }
@@ -143,7 +144,7 @@ func (flow *tcpFlow) beforeClose() {
 	if !valid {
 		return
 	}
-	info, err := tcpinfo.Sample(slot.conn)
+	info, err := t.sampler.Sample(slot.conn)
 	if err != nil || info.State != 4 {
 		return
 	}
@@ -193,7 +194,7 @@ func (t *tcpTracker) measure() model.Link {
 		if slot == nil {
 			continue
 		}
-		info, err := tcpinfo.Sample(slot.conn)
+		info, err := t.sampler.Sample(slot.conn)
 		if err != nil || info.State != 4 { // TCPSTATE_ESTABLISHED
 			t.mu.Lock()
 			if t.slots[i] == slot {

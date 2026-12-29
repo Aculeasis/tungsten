@@ -207,6 +207,7 @@ func (s *Session) openWGUsing(c *conf.Config, bind conn.Bind, discovery mtuDisco
 		mtu.apply = resizer.SetTunnelMTU
 		mtu.sized = make(chan struct{})
 	}
+	relay, _ := any(stack).(relayEndpointFactory)
 	s.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
 		dst, err := netip.ParseAddrPort(address)
 		if err != nil {
@@ -215,6 +216,9 @@ func (s *Session) openWGUsing(c *conf.Config, bind conn.Bind, discovery mtuDisco
 		// Session.Dial has checked both contexts. A connected UDP endpoint
 		// is created synchronously, with no lookup or handshake to cancel.
 		if network == "udp" {
+			if relay != nil {
+				return dialRelay(ctx, relay, dst, true)
+			}
 			conn, err := stack.DialUDPAddrPort(netip.AddrPort{}, dst)
 			if err != nil {
 				return nil, err
@@ -231,6 +235,9 @@ func (s *Session) openWGUsing(c *conf.Config, bind conn.Bind, discovery mtuDisco
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
+		}
+		if relay != nil {
+			return dialRelay(ctx, relay, dst, false)
 		}
 		conn, err := stack.DialContextTCPAddrPort(ctx, dst)
 		if err != nil {

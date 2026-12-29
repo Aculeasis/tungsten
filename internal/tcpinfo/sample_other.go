@@ -4,4 +4,7 @@ package tcpinfo
 
 import "net"
 
-func sample(net.Conn) (Info, error) { return Info{}, ErrUnsupported }
+// Sampler supports repeated sampling on Windows amd64.
+type Sampler struct{}
+
+func (*Sampler) Sample(net.Conn) (Info, error) { return Info{}, ErrUnsupported }

@@ -22,6 +22,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 	"gvisor.dev/gvisor/pkg/waiter"
 	"tungsten/internal/model"
+	"tungsten/internal/packetbuf"
 )
 
 // userStack terminates intercepted TCP/UDP in memory. Its addresses are
@@ -356,20 +357,8 @@ func (u *userStack) handleUDP(req *udp.ForwarderRequest) bool {
 	return true
 }
 
-var (
-	tcpBuffers = relayBuffers(32 * 1024) // same chunk size as io.Copy
-	udpBuffers = relayBuffers(65535)
-)
-
-func relayBuffers(n int) *sync.Pool {
-	return &sync.Pool{New: func() any {
-		b := make([]byte, n)
-		return &b
-	}}
-}
-
 // Only the non-DNS relay has a single reader with no read deadline.
-// Keep gonet for replies and Close, which wakes the endpoint reader.
+// Keep gonet for Close, which wakes endpoint readers and writers.
 type localEndpoint struct {
 	net.Conn
 	ep tcpip.Endpoint
@@ -379,78 +368,43 @@ type localEndpoint struct {
 func (c *localEndpoint) CloseWrite() error { return closeWrite(c.Conn) }
 
 func (c *localEndpoint) copyTo(dst io.Writer, datagram bool) error {
-	// Register before the first read, then drain even if several packets
-	// shared one notification. The first datagram may already be queued.
-	entry, ready := waiter.NewChannelEntry(waiter.ReadableEvents)
-	c.wq.EventRegister(&entry)
-	defer c.wq.EventUnregister(&entry)
+	return packetbuf.CopyEndpoint(dst, c.ep, c.wq, datagram, nil)
+}
 
-	pool := tcpBuffers
-	if datagram {
-		pool = udpBuffers
-	}
-	var data tcpip.SliceWriter
-	for {
-		// Browser keep-alive connections can be idle for minutes. Do not
-		// keep a copy buffer per connection while waiting for input.
-		buf := pool.Get().(*[]byte)
-		data = *buf
-		res, err := c.ep.Read(&data, tcpip.ReadOptions{})
-		data = nil
-		if err != nil {
-			pool.Put(buf)
-			switch err.(type) {
-			case *tcpip.ErrWouldBlock:
-				<-ready
-				continue
-			case *tcpip.ErrClosedForReceive:
-				return nil
-			default:
-				return errors.New(err.String())
-			}
-		}
-		if !datagram && res.Count > 0 {
-			// Match gonet.TCPConn.Read's receive window autotuning.
-			c.ep.ModerateRecvBuf(res.Count)
-		}
-		// A reassembled datagram may span several writes into data.
-		b := (*buf)[:res.Count:res.Count]
-		n, writeErr := dst.Write(b)
-		clear(b)
-		pool.Put(buf)
-		if writeErr != nil {
-			return writeErr
-		}
-		if n != res.Count {
-			return io.ErrShortWrite
-		}
-	}
+// A session can use its transport's own buffers. Other connections use
+// the normal net.Conn path, as does a transport that declines the copy.
+type proxyRelay interface {
+	RelayWriter() io.Writer
+	CopyProxyReplies(dst io.Writer, datagram bool) (handled bool, err error)
 }
 
 // The capture idle clock covers both directions. A separate read deadline
 // on either socket would interrupt an active one-way stream.
 func copyFlow(dst, src net.Conn, datagram bool) error {
-	if local, ok := src.(*localEndpoint); ok {
-		return local.copyTo(dst, datagram)
+	var writer io.Writer = dst
+	switch c := dst.(type) {
+	case *localEndpoint:
+		writer = packetbuf.NewEndpointWriter(c.ep, c.wq, datagram, nil)
+	case *cancelConn:
+		if proxy, ok := c.Conn.(proxyRelay); ok {
+			writer = proxy.RelayWriter()
+		}
+	}
+	switch c := src.(type) {
+	case *localEndpoint:
+		return c.copyTo(writer, datagram)
+	case *cancelConn:
+		if proxy, ok := c.Conn.(proxyRelay); ok {
+			if handled, err := proxy.CopyProxyReplies(writer, datagram); handled {
+				return err
+			}
+		}
 	}
 	if !datagram {
-		_, err := io.Copy(dst, src)
+		_, err := io.Copy(writer, src)
 		return err
 	}
-	buf := udpBuffers.Get().(*[]byte)
-	defer func() {
-		clear(*buf)
-		udpBuffers.Put(buf)
-	}()
-	for {
-		n, err := src.Read(*buf)
-		if err != nil {
-			return err
-		}
-		if _, err := dst.Write((*buf)[:n]); err != nil {
-			return err
-		}
-	}
+	return packetbuf.CopyDatagrams(writer, src)
 }
 
 // relay preserves datagram boundaries for UDP. Closing either direction or

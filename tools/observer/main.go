@@ -102,6 +102,13 @@ func prepare(root, source string) (err error) {
 		`
 func (tun *netTun) SetLinkMTU(n int) { tun.ep.SetMTU(uint32(n)) }
 
+// Keep the receive queue accessible to the relay without exposing the stack.
+func (n *Net) NewRelayEndpoint(addr netip.AddrPort, proto tcpip.TransportProtocolNumber, q *waiter.Queue) (tcpip.Endpoint, tcpip.FullAddress, tcpip.Error) {
+	full, network := convertToFullAddr(addr)
+	ep, err := n.stack.NewEndpoint(proto, network, q)
+	return ep, full, err
+}
+
 // Use the original packet queue directly. Called once before the device starts.
 func (tun *netTun) SetWriteNotify(n channel.Notification) *channel.Endpoint {
 	tun.ep.RemoveNotify(tun.notifyHandle)

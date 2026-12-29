@@ -150,21 +150,31 @@ type counted struct {
 
 func (c *counted) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
+	c.received(n)
+	return n, err
+}
+
+func (c *counted) received(n int) {
 	if n > 0 {
 		c.s.rx.Add(uint64(n))
 		if !c.s.wg && !c.s.connected.Load() {
 			c.s.transition("connected", nil)
 		}
 	}
-	return n, err
 }
+
 func (c *counted) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
+	c.sent(n)
+	return n, err
+}
+
+func (c *counted) sent(n int) {
 	if n > 0 {
 		c.s.tx.Add(uint64(n))
 	}
-	return n, err
 }
+
 func (c *counted) CloseWrite() error {
 	if half, ok := c.Conn.(interface{ CloseWrite() error }); ok {
 		return half.CloseWrite()
