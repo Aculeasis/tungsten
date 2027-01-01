@@ -3,20 +3,20 @@
 package release
 
 import (
-	"crypto/ed25519"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"tungsten/internal/signing"
 )
 
 var (
 	Repository = "Aculeasis/tungsten" // overridden for tagged builds, including forks
-	PublicKey  string                 // base64 Ed25519 key, never fetched from the release
+	PublicKey  string                 // base64 ML-DSA-87 key, never fetched from the release
 	versionRE  = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-beta(?:\.(0|[1-9][0-9]*))?)?$`)
 	repoRE     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$`)
 	ErrInvalid = errors.New("invalid or untrusted release")
@@ -61,13 +61,6 @@ func (v Version) Newer(than Version) bool {
 }
 func (v Version) Beta() bool  { return v[3] != 65535 }
 func ValidRepo(s string) bool { return repoRE.MatchString(s) }
-func Key(s string) (ed25519.PublicKey, error) {
-	b, e := base64.StdEncoding.Strict().DecodeString(s)
-	if e != nil || len(b) != ed25519.PublicKeySize {
-		return nil, ErrInvalid
-	}
-	return b, nil
-}
 
 const MaxInstaller = 512 << 20
 
@@ -87,8 +80,7 @@ func (m Manifest) Valid(repo, v string) bool {
 }
 func Verify(b, signature []byte, repo, v, key string) (Manifest, error) {
 	var m Manifest
-	k, err := Key(key)
-	if err != nil || !ed25519.Verify(k, b, signature) || json.Unmarshal(b, &m) != nil || !m.Valid(repo, v) {
+	if !signing.Manifest.Verify(key, b, signature) || json.Unmarshal(b, &m) != nil || !m.Valid(repo, v) {
 		return Manifest{}, ErrInvalid
 	}
 	return m, nil

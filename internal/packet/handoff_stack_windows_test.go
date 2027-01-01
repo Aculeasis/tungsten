@@ -46,7 +46,7 @@ func TestUDPReopenWhileOldDialReturns(t *testing.T) {
 		t.Fatal("first UDP relay did not start")
 	}
 	c.retireOtherOwner(keyFor(info.flow), 457)
-	c.identify = func(f Flow) Flow { f.PID = 457; return f }
+	c.identify = func(f Flow, _ *udpBatch) Flow { f.PID, f.App = 457, "next.exe"; return f }
 	c.handlePacket(request, &divertAddress{})
 	finish()
 	select {

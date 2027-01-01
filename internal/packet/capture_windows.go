@@ -83,7 +83,9 @@ type Capture struct {
 	driver          *divertDriver
 	wire            packetWire
 	replies         *replyBatch // owned by readOutput
-	identify        func(Flow) Flow
+	identify        func(Flow, *udpBatch) Flow
+	batch           udpBatch          // readNetwork only
+	udpEpoch        uint64            // protected by mu, invalidates both UDP snapshots
 	udpOwner        func(Flow) uint32 // independent IP Helper scratch space for expiry
 	socketOwners    ownerBuffer       // used only by readSockets on an ambiguous UDP event
 	decide          Decide
@@ -301,8 +303,13 @@ func (c *Capture) policy(f Flow) Route {
 	if f.PID == uint32(os.Getpid()) {
 		return Route{}
 	}
+	// Without an image, application rules cannot select a safe route.
+	// Shared DNS can still use a configured resolver for a known PID.
+	if f.PID == 0 || f.App == "" && f.Destination.Port() != 53 {
+		return Route{Block: true}
+	}
 	r := c.decide(f)
-	if validateRoute(r) != nil || (f.PID == 0 && r.Profile != "") {
+	if validateRoute(r) != nil || f.App == "" && r.Profile == "" {
 		return Route{Block: true}
 	}
 	return r
@@ -336,6 +343,7 @@ func (c *Capture) handleSocket(owners *owners, addr divertAddress) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.ownerEvents[byte(key.source.Port())]++
+	c.udpEpoch++
 	s := c.flows[key]
 	if s != nil && s.flow.PID == pid && (s.route.Profile == "" || s.route.Block) &&
 		s.addr.Timestamp > 0 && s.addr.Timestamp < addr.Timestamp {
@@ -354,6 +362,9 @@ func (c *Capture) confirmOwner(key flowKey, pid uint32, lookup func(Flow) uint32
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.ownerEvents[byte(key.source.Port())]++
+	if key.network == "udp" {
+		c.udpEpoch++
+	}
 	s := c.flows[key]
 	if s == nil {
 		return
@@ -398,6 +409,7 @@ func (c *Capture) readNetwork() {
 // Send each contiguous run of direct packets from the receive buffer. The
 // driver consumes both slices synchronously before the buffer is reused.
 func (c *Capture) processBatch(data []byte, addresses []divertAddress, send func([]byte, []divertAddress) error) error {
+	c.batch = udpBatch{}
 	offset, start, first := 0, 0, 0
 	for i := range addresses {
 		length := wirePacketLength(data[offset:])
@@ -405,7 +417,7 @@ func (c *Capture) processBatch(data []byte, addresses []divertAddress, send func
 			return errPacket
 		}
 		end := offset + length
-		if !c.classifyPacket(data[offset:end], &addresses[i]) {
+		if !c.classifyInBatch(data[offset:end], &addresses[i]) {
 			if first < i {
 				if err := send(data[start:offset], addresses[first:i]); err != nil {
 					return err
@@ -475,8 +487,8 @@ func (c *Capture) rememberFragment(table map[fragmentKey]fragmentState, id fragm
 	c.mu.Unlock()
 }
 
-// classifyPacket returns true only for packets to be reinjected unchanged.
-func (c *Capture) classifyPacket(b []byte, addr *divertAddress) bool {
+// classifyInBatch returns true only for packets to be reinjected unchanged.
+func (c *Capture) classifyInBatch(b []byte, addr *divertAddress) bool {
 	p, err := parsePacket(b)
 	now := nowNanos()
 	var key flowKey
@@ -493,7 +505,7 @@ func (c *Capture) classifyPacket(b []byte, addr *divertAddress) bool {
 		return false
 	}
 	var reopen, cached, blocked, closed, tunneled bool
-	dnsDatagram := p.protocol == 17 && p.first && p.flow.Destination.Port() == 53
+	udpDatagram := p.protocol == 17 && p.first
 	var events uint64
 	if p.first {
 		key = keyFor(p.flow)
@@ -503,21 +515,24 @@ func (c *Capture) classifyPacket(b []byte, addr *divertAddress) bool {
 		// connection may reuse the tuple while the old entry is still cached.
 		reopen = s != nil && p.protocol == 6 && p.tcpFlags&0x12 == 0x02 &&
 			(!s.hasSYN || s.initialSeq != p.tcpSequence)
-		// Ordinary cache hits need only one synchronized snapshot. DNS can
+		// TCP cache hits need only one synchronized snapshot. UDP can
 		// block on owner lookup and must re-read the decision afterwards.
-		if s != nil && !reopen && !dnsDatagram {
+		if s != nil && !reopen && !udpDatagram {
 			cached = true
 			blocked, closed, tunneled = s.route.Block, s.closed || s.checking, s.route.Profile != ""
 		} else {
 			events = c.ownerEvents[byte(key.source.Port())]
+			if udpDatagram && c.batch.epoch != c.udpEpoch {
+				c.batch = udpBatch{epoch: c.udpEpoch}
+			}
 		}
 		c.mu.RUnlock()
 	}
-	// A UDP resolver can reuse a port without a socket CONNECT event. Check
-	// ownership on each DNS datagram before trusting a cached direct route.
+	// Unconnected UDP sockets can reuse a port without any socket event.
+	// Only the first fragment carries ports for the ownership check.
 	f := p.flow
-	if dnsDatagram {
-		f = c.identify(f)
+	if udpDatagram {
+		f = c.identify(f, &c.batch)
 		reopen = s != nil && (s.flow.PID != f.PID || s.flow.App != f.App)
 	}
 	if reopen {
@@ -529,14 +544,18 @@ func (c *Capture) classifyPacket(b []byte, addr *divertAddress) bool {
 		s = nil
 	}
 	if s == nil {
-		if !dnsDatagram {
-			f = c.identify(f)
+		if !udpDatagram {
+			f = c.identify(f, nil)
 		}
 		for {
 			c.mu.RLock()
 			gen := c.generation
 			c.mu.RUnlock()
 			r := c.policy(f)
+			if r.Block && f.App == "" {
+				// Retry attribution on the next packet, including a TCP SYN retry.
+				return false
+			}
 			if r.Profile != "" && p.protocol == 6 && p.tcpFlags&0x12 != 0x02 {
 				r = Route{Block: true}
 			}
@@ -547,7 +566,7 @@ func (c *Capture) classifyPacket(b []byte, addr *divertAddress) bool {
 			if current := c.ownerEvents[byte(key.source.Port())]; events != current {
 				c.mu.Unlock()
 				events = current
-				next := c.identify(p.flow)
+				next := c.identify(p.flow, nil)
 				// Do not forward the previous socket's packet with a new
 				// owner's permissions. The next packet starts a fresh lookup.
 				if next.PID != f.PID || next.App != f.App {

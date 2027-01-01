@@ -41,7 +41,7 @@ func TestUDPClosePortReuseWithoutConnect(t *testing.T) {
 				t.Fatal("expired hint still used")
 			}
 			c.handleSocket(o, socketClose(100, 30))
-			c.identify = func(f Flow) Flow { f.PID = 456; return f }
+			c.identify = func(f Flow, _ *udpBatch) Flow { f.PID, f.App = 456, "next.exe"; return f }
 			c.handlePacket(p, &divertAddress{Timestamp: 40})
 			if second := c.flows[key]; second == nil || second.flow.PID != 456 || wire.count != 1 || first.ctx.Err() == nil {
 				t.Fatalf("IPv%d directFirst=%v: stale UDP decision after port reuse", version, directFirst)
@@ -154,7 +154,7 @@ func TestUDPCloseDuringAttribution(t *testing.T) {
 	c, wire := testCapture(nil)
 	defer c.cancel()
 	c.handleSocket(o, socketConnect(key, 100, 123, 10))
-	c.identify = func(f Flow) Flow { f.PID = o.hint(f); return f }
+	c.identify = func(f Flow, _ *udpBatch) Flow { f.PID, f.App = o.hint(f), "synthetic.exe"; return f }
 	c.decide = func(f Flow) Route {
 		c.handleSocket(o, socketClose(100, 30))
 		return Route{}

@@ -2,13 +2,9 @@ package maintenance
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
+	"crypto/mldsa"
 	"crypto/sha256"
-	"crypto/x509"
 	"debug/buildinfo"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -20,6 +16,7 @@ import (
 	"time"
 
 	"tungsten/internal/instance"
+	"tungsten/internal/signing"
 )
 
 func TestVerifyClient(t *testing.T) {
@@ -30,16 +27,12 @@ func TestVerifyClient(t *testing.T) {
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
 		t.Fatal(err)
 	}
-	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	public := base64.StdEncoding.EncodeToString(der)
-	sig, err := ecdsa.SignASN1(rand.Reader, key, digest[:])
+	public := signing.Public(key)
+	sig, err := signing.Client.Sign(key, digest[:])
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -307,27 +307,43 @@ try {
     Invoke-GoTool build @flags $ld -o (Join-Path $stage 'TungstenService.exe') "$commands/tungsten-service"
     # The client already pins the helper, so the helper cannot embed the final
     # client hash. Give it a one-build public key to verify that hash instead.
-    $signer = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
-    $public = [Convert]::ToBase64String($signer.ExportSubjectPublicKeyInfo())
-    $helper = "$ld -X tungsten/internal/maintenance.ClientKey=$public"
-    foreach ($entry in @{Service='TungstenService.exe';Dll='WinDivert.dll';Driver='WinDivert64.sys'}.GetEnumerator()) {
-        $helper += " -X tungsten/internal/maintenance.$($entry.Key)Digest=$(Get-FileDigest (Join-Path $stage $entry.Value))"
+    $signTool = Join-Path $work 'sign.exe'
+    Invoke-GoTool build -mod=readonly -o $signTool ./tools/release
+    $start = [Diagnostics.ProcessStartInfo]::new($signTool, 'client-sign')
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $signer = [Diagnostics.Process]::Start($start)
+    try {
+        $public = $signer.StandardOutput.ReadLine()
+        if (!$public) { throw 'Missing client verification key.' }
+        $helper = "$ld -X tungsten/internal/maintenance.ClientKey=$public"
+        foreach ($entry in @{Service='TungstenService.exe';Dll='WinDivert.dll';Driver='WinDivert64.sys'}.GetEnumerator()) {
+            $helper += " -X tungsten/internal/maintenance.$($entry.Key)Digest=$(Get-FileDigest (Join-Path $stage $entry.Value))"
+        }
+        Invoke-GoTool build @flags $helper -o (Join-Path $stage 'TungstenMaintenance.exe') "$commands/tungsten-maintenance"
+        $ld += " -X tungsten/internal/maintenance.HelperDigest=$(Get-FileDigest (Join-Path $stage 'TungstenMaintenance.exe'))"
+        if ($Repository) {
+            $ld += " -X tungsten/internal/release.Repository=$Repository -X tungsten/internal/release.PublicKey=$UpdatePublicKey"
+        }
+        if ($TrafficCheck) {
+            # Only the VM probe can control this test installation.
+            $console = $ld.Replace(' -H=windowsgui','')
+            Invoke-GoTool build @flags $console -o (Join-Path $stage 'Tungsten.exe') ./tools/traffic-check
+        } else {
+            Invoke-GoTool build @flags $ld -o (Join-Path $stage 'Tungsten.exe') "$commands/tungsten"
+        }
+        $digest = [Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes((Join-Path $stage 'Tungsten.exe')))
+        $signer.StandardInput.BaseStream.Write($digest, 0, $digest.Length)
+        $signer.StandardInput.Close()
+        $signature = $signer.StandardOutput.ReadLine()
+        $signer.WaitForExit()
+        if ($signer.ExitCode -or !$signature) { throw 'Client signing failed.' }
+    } finally {
+        if (!$signer.HasExited) { $signer.Kill(); $signer.WaitForExit() }
+        $signer.Dispose()
     }
-    Invoke-GoTool build @flags $helper -o (Join-Path $stage 'TungstenMaintenance.exe') "$commands/tungsten-maintenance"
-    $ld += " -X tungsten/internal/maintenance.HelperDigest=$(Get-FileDigest (Join-Path $stage 'TungstenMaintenance.exe'))"
-    if ($Repository) {
-        $ld += " -X tungsten/internal/release.Repository=$Repository -X tungsten/internal/release.PublicKey=$UpdatePublicKey"
-    }
-    if ($TrafficCheck) {
-        # Only the VM probe can control this test installation.
-        $console = $ld.Replace(' -H=windowsgui','')
-        Invoke-GoTool build @flags $console -o (Join-Path $stage 'Tungsten.exe') ./tools/traffic-check
-    } else {
-        Invoke-GoTool build @flags $ld -o (Join-Path $stage 'Tungsten.exe') "$commands/tungsten"
-    }
-    $digest = [Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes((Join-Path $stage 'Tungsten.exe')))
-    $signature = [Convert]::ToBase64String($signer.SignHash($digest, [Security.Cryptography.DSASignatureFormat]::Rfc3279DerSequence))
-    $signer.Dispose()
     Write-Notices $stage
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'package/README.txt') -Destination $stage
     $records = @(foreach ($file in Get-ChildItem -LiteralPath $stage -Recurse -File | Sort-Object FullName) {

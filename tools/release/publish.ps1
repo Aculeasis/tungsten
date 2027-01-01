@@ -12,7 +12,7 @@ $ErrorActionPreference = 'Stop'
 if ($Tag -cnotmatch $releaseTagPattern) { throw 'Invalid release tag.' }
 $version = $Tag.Substring(1)
 $files = @("Tungsten-$version-windows-amd64-portable.zip","Tungsten-$version-windows-amd64-setup.exe",
-           "Tungsten-$version-source.zip",'update.json','update.json.sig')
+           "Tungsten-$version-source.zip",'update.json','update.json.mldsa87','update.json.sig')
 Push-Location $Directory
 try {
     $hashes = @(foreach ($name in $files) {

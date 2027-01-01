@@ -71,7 +71,7 @@ func TestSocketTupleReusedByAnotherProcess(t *testing.T) {
 	if before.ctx.Err() == nil || c.flows[key] != nil {
 		t.Fatal("stale tuple retained")
 	}
-	c.identify = func(f Flow) Flow { f.PID = owners.hint(f); return f }
+	c.identify = func(f Flow, _ *udpBatch) Flow { f.PID, f.App = owners.hint(f), "next.exe"; return f }
 	c.handlePacket(p, &addr)
 	if wire.count != 1 || c.flows[key].flow.PID != 234 {
 		t.Fatal("old route leaked into a different process")
@@ -92,16 +92,31 @@ func TestSocketTupleReusedByAnotherProcess(t *testing.T) {
 }
 
 // Unconnected UDP sockets can reuse a local port without a CONNECT hint.
-// The same tuple must not let a new owner's query follow a cached route.
+// The same tuple must not let a new owner's datagram follow a cached route.
 func TestDNSRechecksOwnerOnUDPPortReuse(t *testing.T) {
+	checkUDPPortReuse(t, 4, 53)
+}
+
+func TestUDPRechecksOwnerWithoutSocketEvents(t *testing.T) {
+	for _, version := range []byte{4, 6} {
+		checkUDPPortReuse(t, version, 443)
+	}
+}
+
+func checkUDPPortReuse(t *testing.T, version byte, port uint16) {
+	t.Helper()
 	calls := 0
 	c, wire := testCapture(func(f Flow) Route {
 		calls++
 		return Route{Block: f.App != "direct.exe"}
 	})
 	defer c.cancel()
-	p := syntheticPacket(4, 17, 0)
-	binary.BigEndian.PutUint16(p[22:24], 53)
+	p := syntheticPacket(version, 17, 0)
+	offset := 22
+	if version == 6 {
+		offset = 42
+	}
+	binary.BigEndian.PutUint16(p[offset:], port)
 	var addr divertAddress
 	for _, step := range []struct {
 		pid               uint32
@@ -112,15 +127,37 @@ func TestDNSRechecksOwnerOnUDPPortReuse(t *testing.T) {
 		{123, "direct.exe", 2, 1},
 		{456, "blocked.exe", 2, 2},
 		{456, "direct.exe", 3, 3},
-		{0, "", 3, 4},
+		{0, "", 3, 3},
+		{456, "direct.exe", 4, 4},
 	} {
-		c.identify = func(f Flow) Flow {
+		c.identify = func(f Flow, _ *udpBatch) Flow {
 			f.PID, f.App = step.pid, step.app
 			return f
 		}
 		c.handlePacket(p, &addr)
 		if wire.count != step.direct || calls != step.decisions {
 			t.Fatalf("PID %d, %q: direct=%d, decisions=%d", step.pid, step.app, wire.count, calls)
+		}
+	}
+}
+
+func TestMissingIdentityCannotOpenDirectRoute(t *testing.T) {
+	for _, proto := range []byte{6, 17} {
+		c, wire := testCapture(func(Flow) Route { return Route{} })
+		t.Cleanup(c.cancel)
+		p := syntheticPacket(4, proto, 2)
+		known := c.identify
+		for _, pid := range []uint32{0, 123} {
+			c.identify = func(f Flow, _ *udpBatch) Flow { f.PID = pid; return f }
+			c.handlePacket(p, &divertAddress{})
+			if wire.count != 0 || len(c.flows) != 0 {
+				t.Fatalf("protocol %d PID %d: forwarded or cached an unattributed packet", proto, pid)
+			}
+		}
+		c.identify = known
+		c.handlePacket(p, &divertAddress{})
+		if wire.count != 1 {
+			t.Fatal("attribution did not recover on retry")
 		}
 	}
 }
@@ -147,27 +184,27 @@ func TestTableScratchReuse(t *testing.T) {
 		*size = 16
 		return 0
 	}
-	if b.lookup(p.flow, read) != pid || count != 2 {
+	if tableOwner(b.read(read), p.flow) != pid || count != 2 {
 		t.Fatal("did not retry growing table")
 	}
 	pid = 13
-	if b.lookup(p.flow, read) != pid || count != 3 {
+	if tableOwner(b.read(read), p.flow) != pid || count != 3 {
 		t.Fatal("did not reuse capacity or returned stale process")
 	}
 	if n := testing.AllocsPerRun(1000, func() {
-		if b.lookup(p.flow, read) != pid {
+		if tableOwner(b.read(read), p.flow) != pid {
 			t.Fatal("owner")
 		}
 	}); n != 0 {
 		t.Fatal("steady-state allocations", n)
 	}
-	if b.lookup(p.flow, func(_ []byte, size *uint32) uintptr {
+	if tableOwner(b.read(func(_ []byte, size *uint32) uintptr {
 		*size = 17 << 20
 		return uintptr(windows.ERROR_INSUFFICIENT_BUFFER)
-	}) != 0 || len(b.data) > 16<<20 {
+	}), p.flow) != 0 || len(b.data) > 16<<20 {
 		t.Fatal("unbounded table")
 	}
-	if b.lookup(p.flow, func(_ []byte, size *uint32) uintptr { *size = 12; return 0 }) != 0 {
+	if tableOwner(b.read(func(_ []byte, size *uint32) uintptr { *size = 12; return 0 }), p.flow) != 0 {
 		t.Fatal("stale tail after a short reply")
 	}
 }

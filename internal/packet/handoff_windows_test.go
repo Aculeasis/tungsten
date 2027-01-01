@@ -25,8 +25,8 @@ func TestConnectBeforeFlowPublication(t *testing.T) {
 					c.retireOtherOwner(key, pid)
 				}
 			}
-			c.identify = func(f Flow) Flow {
-				f.PID = pid
+			c.identify = func(f Flow, _ *udpBatch) Flow {
+				f.PID, f.App = pid, "synthetic.exe"
 				change("identify")
 				return f
 			}

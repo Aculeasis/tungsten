@@ -35,6 +35,8 @@ go test -mod=readonly -count=1 ./internal/profile ./internal/storage
 
 To compare relay latency, run `go test -mod=readonly ./internal/packet -run '^$' -bench '^BenchmarkPathLatency$' -benchtime=3000x -count=3`. This measures a loopback baseline and an in-memory path through gVisor and SOCKS5. Live driver latency requires a VM.
 
+To measure UDP owner lookup and classification, run `go test -mod=readonly ./internal/packet -run '^$' -bench '^BenchmarkUDPBatchOwner$' -count=3`. Compare `ns/datagram` across batches of 1, 4, 8 and 32. The benchmark queries Windows for its own loopback socket and sends no packets. Other processes also require an image lookup.
+
 ## Window checks
 
 Edit both [locale catalogs](../internal/locales/) together. Use the same key with `locales.Text` in Go and `t` in WebView2. Field descriptions use `help.` keys. For a service error or profile warning, pass the code without `error.` to `model.Problem` and provide plain string arguments for the translation's `%s` placeholders. Never include secrets in those arguments. Run `go test -mod=readonly ./internal/locales` to check key parity, duplicate keys and placeholder order. Package builds run this check automatically.
@@ -73,6 +75,14 @@ With `-Test`, Go tests and vet run against the observer build. The script checks
 For releases, `-Zip` creates a versioned Portable ZIP and directory in `dist`. The `-Setup` switch creates both and compiles the installer with the pinned Inno Setup archive from NuGet. The [project version](../internal/model/state.go) or explicit release `-Version` applies to the client, service, maintenance helper, manifest and Setup. Each build generates a fresh key and signs the client's SHA-256 digest. Keep the whole package together, including `package-manifest.json`. Rebuilding the same version requires updating the service in the VM.
 
 Before service installation, try `.\dist\Tungsten\Tungsten.exe --local`. Use a clean test account. The editor uses the same profile store as the service. Keep test profiles outside the package directory.
+
+## Signing updates
+
+The [Windows workflow](../.github/workflows/windows.yml) embeds the repository variable `TUNGSTEN_MLDSA_PUBLIC_KEY` in tagged clients. Only the signing step in the `release` environment receives the corresponding secret `TUNGSTEN_MLDSA_SEED`. Both values use standard Base64. The [release tool](../tools/release/main.go) signs the exact manifest bytes and verifies the result against the public key before writing the release assets.
+
+For initial setup, `go run -mod=readonly ./tools/release keygen` prints the ML-DSA-87 public key and creates `.private/update-mldsa87.key` with access restricted to the current account and SYSTEM. The file contains the Base64 seed. Back it up securely. Replacing the public key without a transition release prevents installed clients from authenticating later updates.
+
+While v0.3.0 is the latest published client, preserve its repository variable `TUNGSTEN_UPDATE_PUBLIC_KEY` and environment secret `TUNGSTEN_UPDATE_SEED`. Publish both `update.json.sig` and `update.json.mldsa87` alongside the same `update.json`. The first upgrade from v0.3.0 relies on Ed25519. Once a client with the ML-DSA-87 key is the latest published version, retire the companion signing step and asset together.
 
 ## Redistributing a build
 

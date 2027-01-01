@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestUDPSystemHintChecksSocketOwner(t *testing.T) {
+func TestUDPHintChecksSocketOwner(t *testing.T) {
 	sock, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
@@ -23,11 +23,11 @@ func TestUDPSystemHintChecksSocketOwner(t *testing.T) {
 		network    string
 		hint, want uint32
 	}{
-		{"udp", 4, self}, {"udp", 0, self}, {"udp", 123, 123}, {"tcp", 4, 4},
+		{"udp", 4, self}, {"udp", 0, self}, {"udp", 123, self}, {"tcp", 4, 4},
 	} {
 		f.Network = tc.network
 		o.hints[keyFor(f)] = socketHint{pid: tc.hint, at: nowNanos()}
-		if got := o.identify(f).PID; got != tc.want {
+		if got := o.identify(f, nil).PID; got != tc.want {
 			t.Fatalf("%s hint %d returned %d, want %d", tc.network, tc.hint, got, tc.want)
 		}
 	}

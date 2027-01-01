@@ -1,10 +1,7 @@
 package maintenance
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -15,6 +12,7 @@ import (
 	"sync"
 
 	"golang.org/x/sys/windows"
+	"tungsten/internal/signing"
 )
 
 // ClientKey is the per-build public key embedded in the maintenance helper.
@@ -60,21 +58,12 @@ func verifyClient(dir, client, public string) (string, error) {
 	if err != nil {
 		return "", ErrUnsafe
 	}
-	der, err := base64.StdEncoding.DecodeString(public)
-	if err != nil {
-		return "", ErrUnsafe
-	}
-	key, err := x509.ParsePKIXPublicKey(der)
-	pub, ok := key.(*ecdsa.PublicKey)
-	if err != nil || !ok || pub.Curve != elliptic.P256() {
-		return "", ErrUnsafe
-	}
 	digest, err := clientHash(filepath.Join(client, "Tungsten.exe"))
 	if err != nil {
 		return "", err
 	}
 	raw, _ := hex.DecodeString(digest)
-	if !ecdsa.VerifyASN1(pub, raw, sig) {
+	if !signing.Client.Verify(public, raw, sig) {
 		return "", ErrUnsafe
 	}
 	return digest, nil

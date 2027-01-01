@@ -25,7 +25,7 @@ func installReplyFlow(t testing.TB, c *Capture, b []byte) *flowState {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := Flow{Network: p.flow.Network, Source: p.flow.Destination, Destination: p.flow.Source, PID: 123}
+	f := Flow{Network: p.flow.Network, Source: p.flow.Destination, Destination: p.flow.Source, PID: 123, App: "synthetic.exe"}
 	ctx, cancel := context.WithCancel(c.ctx)
 	s := &flowState{flow: f, ctx: ctx, cancel: cancel, route: Route{Profile: "one"}}
 	c.flows[keyFor(f)] = s

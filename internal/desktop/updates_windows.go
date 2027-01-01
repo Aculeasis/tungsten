@@ -19,6 +19,7 @@ import (
 	"tungsten/internal/locales"
 	"tungsten/internal/model"
 	"tungsten/internal/release"
+	"tungsten/internal/signing"
 )
 
 // Preferences belong to the desktop user, independently of profile imports
@@ -167,7 +168,7 @@ func (u *updateManager) view() updateView {
 	u.Lock()
 	defer u.Unlock()
 	s := u.state
-	_, keyErr := release.Key(u.client.Key)
+	_, keyErr := signing.ParsePublic(u.client.Key)
 	return updateView{s.updateOptions, s.Last, s.next(), u.found.Version(), u.found.Notes, u.phase, u.progress, keyErr == nil, u.route}
 }
 func (u *updateManager) publish() {
@@ -444,7 +445,7 @@ func (u *updateManager) cancelDownload() {
 }
 func (u *updateManager) download() error {
 	u.Lock()
-	if _, e := release.Key(u.client.Key); e != nil || u.busy() || u.found.Tag == "" {
+	if _, e := signing.ParsePublic(u.client.Key); e != nil || u.busy() || u.found.Tag == "" {
 		u.Unlock()
 		return errCommand
 	}

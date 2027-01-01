@@ -52,7 +52,7 @@ The updater waits up to 30 seconds for a starting tunnel. A failed operation nev
 
 When an app sends its own TCP or UDP query to port 53, [the split rules](../internal/routing/policy.go) match the app and the original resolver IP. Unmatched queries go directly to that resolver. The winning profile uses its own DNS servers if configured. In that case LAN bypass and LAN exclusions do not prevent redirection of a query addressed to the router. With an empty DNS field, ordinary routing applies.
 
-Windows can send queries for several apps through one service. For shared queries from `svchost.exe` or when the executable is unknown, the first active profile with DNS in saved list order handles the query, even for apps outside the tunnel. A missing PID still blocks a proposed tunnel route. Names known only to the router may stop resolving.
+Windows can send queries for several apps through one service. For shared queries from `svchost.exe` or when the executable is unknown, the first active profile with DNS in saved list order handles the query, even for apps outside the tunnel. Capture drops queries with no known PID. If only the executable is unknown, capture allows a tunnel route and blocks direct DNS. Names known only to the router may stop resolving.
 
 New SOCKS5 and Xray profiles default to `1.1.1.1, 1.0.0.1`. Tungsten prefers the original address family and retries unanswered queries through the same profile. A failed tunnel follows its outage policy below. The service resolves its own server names outside the tunnel to avoid recursion. Windows DNS settings stay unchanged.
 

@@ -6,13 +6,12 @@ import (
 	"bufio"
 	"context"
 	"crypto/ecdsa"
-	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +24,7 @@ import (
 
 	"tungsten/internal/model"
 	"tungsten/internal/release"
+	"tungsten/internal/signing"
 )
 
 // Each peer has an independent trust root and signing key. A cross-profile
@@ -62,7 +62,7 @@ func newMockRelease() (*mockRelease, error) {
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(leaf)
-	pub, signing, err := ed25519.GenerateKey(rand.Reader)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
 		return nil, err
 	}
@@ -84,15 +84,19 @@ func newMockRelease() (*mockRelease, error) {
 	if err != nil {
 		return nil, err
 	}
+	sig, err := signing.Manifest.Sign(key, manifest)
+	if err != nil {
+		return nil, err
+	}
 	return &mockRelease{
 		server: &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}}},
-		roots:  roots, key: base64.StdEncoding.EncodeToString(pub),
+		roots:  roots, key: signing.Public(key),
 		responses: map[string][]byte{
 			"api.github.com/repos/" + probeRepo + "/releases?per_page=100&page=1": page,
-			base + "update.json":     manifest,
-			base + "update.json.sig": ed25519.Sign(signing, manifest),
-			base + file:              nil, // exercise the real redirect policy
-			assetHost + "/fixture":   content,
+			base + "update.json":         manifest,
+			base + release.SignatureFile: sig,
+			base + file:                  nil, // exercise the real redirect policy
+			assetHost + "/fixture":       content,
 		},
 	}, nil
 }

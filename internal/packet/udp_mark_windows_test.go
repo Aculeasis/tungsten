@@ -105,7 +105,7 @@ func checkQueuedUDPReply(t *testing.T, version byte) {
 		t.Cleanup(func() { relay.Close(); peer.Close() })
 		deadline, _ := ctx.Deadline()
 		_ = peer.SetDeadline(deadline)
-		c.identify = func(f Flow) Flow { f.PID = pid; return f }
+		c.identify = func(f Flow, _ *udpBatch) Flow { f.PID, f.App = pid, "synthetic.exe"; return f }
 		c.decide = func(Flow) Route {
 			return Route{Profile: "one", Dial: func(context.Context, string, string) (net.Conn, error) {
 				return relay, nil

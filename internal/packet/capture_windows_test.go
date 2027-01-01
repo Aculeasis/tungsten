@@ -17,6 +17,11 @@ type fakeWire struct{ count int }
 func (w *fakeWire) inject(_ []byte, _ *divertAddress) error { w.count++; return nil }
 func (*fakeWire) fixChecksums([]byte, *divertAddress) bool  { return true }
 
+func (c *Capture) classifyPacket(b []byte, addr *divertAddress) bool {
+	c.batch = udpBatch{}
+	return c.classifyInBatch(b, addr)
+}
+
 func (c *Capture) handlePacket(b []byte, addr *divertAddress) {
 	if c.classifyPacket(b, addr) {
 		if err := c.wire.inject(b, addr); err != nil {
@@ -28,7 +33,7 @@ func (c *Capture) handlePacket(b []byte, addr *divertAddress) {
 func testCapture(decide Decide) (*Capture, *fakeWire) {
 	ctx, cancel := context.WithCancel(context.Background())
 	w := &fakeWire{}
-	c := &Capture{ctx: ctx, cancel: cancel, wire: w, decide: decide, identify: func(f Flow) Flow { f.PID = 123; f.App = "synthetic"; return f },
+	c := &Capture{ctx: ctx, cancel: cancel, wire: w, decide: decide, identify: func(f Flow, _ *udpBatch) Flow { f.PID = 123; f.App = "synthetic"; return f },
 		flows: make(map[flowKey]*flowState), fragments: make(map[fragmentKey]fragmentState), outputFragments: make(map[fragmentKey]fragmentState)}
 	return c, w
 }
@@ -75,7 +80,7 @@ func TestStopProfileAndDestinationChange(t *testing.T) {
 	c, _ := testCapture(func(Flow) Route { return r })
 	defer c.cancel()
 	add := func(port uint16, profile string) (*flowState, flowKey) {
-		f := Flow{PID: 123, Network: "tcp", Source: netip.AddrPortFrom(netip.MustParseAddr("192.0.2.1"), port), Destination: netip.MustParseAddrPort("198.51.100.1:443")}
+		f := Flow{PID: 123, App: "synthetic.exe", Network: "tcp", Source: netip.AddrPortFrom(netip.MustParseAddr("192.0.2.1"), port), Destination: netip.MustParseAddrPort("198.51.100.1:443")}
 		k := keyFor(f)
 		ctx, cancel := context.WithCancel(c.ctx)
 		s := &flowState{flow: f, route: Route{Profile: profile, Dial: r.Dial}, ctx: ctx, cancel: cancel, created: nowNanos()}
@@ -106,8 +111,16 @@ func TestUnknownOwnerAndOwnProcess(t *testing.T) {
 	if !c.policy(Flow{}).Block {
 		t.Fatal("unknown owner can recurse")
 	}
-	if c.policy(Flow{PID: uint32(os.Getpid())}).Profile != "" {
+	if r := c.policy(Flow{PID: uint32(os.Getpid())}); r.Block || r.Profile != "" {
 		t.Fatal("own transport routed")
+	}
+	query := Flow{PID: 123, Network: "udp", Destination: netip.MustParseAddrPort("192.0.2.1:53")}
+	if r := c.policy(query); r.Block || r.Profile != "one" {
+		t.Fatal("lost shared DNS route for known PID")
+	}
+	c.decide = func(Flow) Route { return Route{} }
+	if !c.policy(query).Block {
+		t.Fatal("unattributed DNS went direct")
 	}
 }
 

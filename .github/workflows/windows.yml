@@ -30,12 +30,12 @@ jobs:
       - name: Build and verify Windows packages
         shell: pwsh
         env:
-          PUBLIC_KEY: ${{ vars.TUNGSTEN_UPDATE_PUBLIC_KEY }}
+          PUBLIC_KEY: ${{ vars.TUNGSTEN_MLDSA_PUBLIC_KEY }}
         run: |
           $params = @{}
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
             if ($env:GITHUB_REF_NAME -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-beta(\.[0-9]+)?)?$') { throw 'Invalid release tag.' }
-            if (-not $env:PUBLIC_KEY) { throw 'Missing TUNGSTEN_UPDATE_PUBLIC_KEY variable.' }
+            if (-not $env:PUBLIC_KEY) { throw 'Missing TUNGSTEN_MLDSA_PUBLIC_KEY variable.' }
             $params = @{
               Version = $env:GITHUB_REF_NAME.Substring(1)
               Repository = $env:GITHUB_REPOSITORY
@@ -83,7 +83,9 @@ jobs:
       - name: Sign and verify installer manifest
         shell: pwsh
         env:
-          PUBLIC_KEY: ${{ vars.TUNGSTEN_UPDATE_PUBLIC_KEY }}
+          PUBLIC_KEY: ${{ vars.TUNGSTEN_MLDSA_PUBLIC_KEY }}
+          TUNGSTEN_MLDSA_SEED: ${{ secrets.TUNGSTEN_MLDSA_SEED }}
+          TUNGSTEN_UPDATE_PUBLIC_KEY: ${{ vars.TUNGSTEN_UPDATE_PUBLIC_KEY }}
           TUNGSTEN_UPDATE_SEED: ${{ secrets.TUNGSTEN_UPDATE_SEED }}
         run: ./sign.exe sign $env:GITHUB_REF_NAME.Substring(1) $env:GITHUB_REPOSITORY $env:PUBLIC_KEY dist
       - name: Publish completed release

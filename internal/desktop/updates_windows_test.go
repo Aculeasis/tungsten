@@ -2,8 +2,7 @@ package desktop
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -23,6 +22,7 @@ import (
 	"tungsten/internal/instance"
 	"tungsten/internal/model"
 	"tungsten/internal/release"
+	"tungsten/internal/signing"
 )
 
 type mockRelease func(*http.Request) (*http.Response, error)
@@ -79,7 +79,7 @@ func TestUpdateVPNOptionsAndRouting(t *testing.T) {
 	if len(dials) != 2 || <-dials != "api.github.com" || <-dials != "api.github.com" || u.view().Phase != "vpnFailed" {
 		t.Fatal("automatic/manual check routing")
 	}
-	u.client.Key = base64.StdEncoding.EncodeToString(make([]byte, ed25519.PublicKeySize))
+	u.client.Key = base64.StdEncoding.EncodeToString(make([]byte, mldsa.MLDSA87PublicKeySize))
 	u.found = release.Release{Tag: "v1.2.3"}
 	if err := u.download(); err != nil || len(dials) != 1 || <-dials != "github.com" || u.view().Phase != "vpnFailed" {
 		t.Fatal("cached download did not use the VPN", err)
@@ -128,18 +128,25 @@ func TestUpdateVPNRequiresExplicitDirectRoute(t *testing.T) {
 // redirect. The returned bytes are verified and never executed.
 func TestVPNDownloadUsesOneSessionAcrossRedirects(t *testing.T) {
 	u := testVPNUpdater(t)
-	pub, key, _ := ed25519.GenerateKey(rand.Reader)
-	u.client.Key = base64.StdEncoding.EncodeToString(pub)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.client.Key = signing.Public(key)
 	content := "synthetic installer"
 	hash := sha256.Sum256([]byte(content))
 	name := release.SetupName("1.2.3")
 	doc, _ := json.Marshal(release.Manifest{Repository: u.client.Repo, Version: "1.2.3", File: name, Size: int64(len(content)), SHA256: hex.EncodeToString(hash[:])})
+	sig, err := signing.Manifest.Sign(key, doc)
+	if err != nil {
+		t.Fatal(err)
+	}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch filepath.Base(r.URL.Path) {
 		case "update.json":
 			w.Write(doc)
-		case "update.json.sig":
-			w.Write(ed25519.Sign(key, doc))
+		case release.SignatureFile:
+			w.Write(sig)
 		case name:
 			http.Redirect(w, r, "https://release-assets.githubusercontent.com/asset", http.StatusFound)
 		case "asset":

@@ -2,10 +2,8 @@ package desktop
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -18,6 +16,7 @@ import (
 	"time"
 
 	"tungsten/internal/release"
+	"tungsten/internal/signing"
 )
 
 const flowVersion = "65535.0.0"
@@ -33,7 +32,7 @@ type updateFlow struct {
 
 func newUpdateFlow(t *testing.T, mode string) *updateFlow {
 	t.Helper()
-	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +46,10 @@ func newUpdateFlow(t *testing.T, mode string) *updateFlow {
 	if err != nil {
 		t.Fatal(err)
 	}
-	signature := ed25519.Sign(key, doc)
+	signature, err := signing.Manifest.Sign(key, doc)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if mode == "signature" {
 		signature[0] ^= 1
 	}
@@ -56,7 +58,7 @@ func newUpdateFlow(t *testing.T, mode string) *updateFlow {
 	u := newUpdateManager(a)
 	t.Cleanup(u.close)
 	u.client.Repo = flowRepo
-	u.client.Key = base64.StdEncoding.EncodeToString(pub)
+	u.client.Key = signing.Public(key)
 	f := &updateFlow{manager: u, digest: digest, reading: make(chan struct{})}
 	u.handoff = func(context.Context, release.Download) (bool, error) {
 		t.Error("unexpected handoff")
@@ -75,7 +77,7 @@ func newUpdateFlow(t *testing.T, mode string) *updateFlow {
 			body = io.NopCloser(strings.NewReader(`[{"tag_name":"v65535.0.0","body":"synthetic notes"}]`))
 		case strings.HasSuffix(req.URL.Path, "/update.json"):
 			body = io.NopCloser(strings.NewReader(string(doc)))
-		case strings.HasSuffix(req.URL.Path, "/update.json.sig"):
+		case strings.HasSuffix(req.URL.Path, "/"+release.SignatureFile):
 			body = io.NopCloser(strings.NewReader(string(signature)))
 		case strings.HasSuffix(req.URL.Path, "/"+name):
 			switch mode {

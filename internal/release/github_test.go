@@ -2,10 +2,8 @@ package release
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"tungsten/internal/signing"
 )
 
 type roundTrip func(*http.Request) (*http.Response, error)
@@ -76,11 +76,14 @@ func TestChannelAndPagination(t *testing.T) {
 	}
 }
 func TestDownload(t *testing.T) {
-	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
 	fixture := "synthetic binary fixture"
 	digest := sha256.Sum256([]byte(fixture))
 	m := Manifest{Version: "1.2.3", File: SetupName("1.2.3"), Size: int64(len(fixture)), SHA256: hex.EncodeToString(digest[:]), Repository: repo}
-	for _, tc := range []string{"ok", "bad signature", "wrong key", "wrong version", "bad hash", "too long", "oversize", "path", "repository", "cancel", "redirect"} {
+	for _, tc := range []string{"ok", "bad signature", "wrong key", "missing signature", "long signature", "wrong version", "bad hash", "too long", "oversize", "path", "repository", "cancel", "redirect"} {
 		t.Run(tc, func(t *testing.T) {
 			tmp := t.TempDir()
 			t.Setenv("TMP", tmp)
@@ -103,16 +106,25 @@ func TestDownload(t *testing.T) {
 				doc.Repository = "example/unknown"
 			}
 			b, _ := json.Marshal(doc)
-			sig := ed25519.Sign(key, b)
+			sig, err := signing.Manifest.Sign(key, b)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if tc == "bad signature" {
 				sig[0] ^= 1
 			}
-			k := pub
+			if tc == "long signature" {
+				sig = append(sig, 0)
+			}
+			k := key
 			if tc == "wrong key" {
-				k, _, _ = ed25519.GenerateKey(rand.Reader)
+				k, err = mldsa.GenerateKey(mldsa.MLDSA87())
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
 			requested := false
-			c := Client{Repo: repo, Key: base64.StdEncoding.EncodeToString(k), Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
+			c := Client{Repo: repo, Key: signing.Public(k), Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
 				if req.URL.Scheme != "https" || req.URL.Host != "github.com" {
 					t.Fatal("unexpected request")
 				}
@@ -125,7 +137,10 @@ func TestDownload(t *testing.T) {
 						return r, nil
 					}
 					return response(string(b)), nil
-				case "update.json.sig":
+				case "update.json.mldsa87":
+					if tc == "missing signature" {
+						return &http.Response{StatusCode: 404, Body: http.NoBody}, nil
+					}
 					return response(string(sig)), nil
 				case m.File:
 					requested = true

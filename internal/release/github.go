@@ -2,6 +2,7 @@ package release
 
 import (
 	"context"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -128,6 +129,9 @@ func (p progressWriter) Write(b []byte) (int, error) { p(len(b)); return len(b),
 
 type Download struct{ Path, Digest string }
 
+// The v0.3.0 signature is a separate release asset. Never fall back to it.
+const SignatureFile = "update.json.mldsa87"
+
 // Download verifies the signed manifest before requesting executable bytes.
 // The caller owns the returned private temporary directory.
 func (c Client) Download(ctx context.Context, r Release, progress func(int)) (Download, error) {
@@ -139,7 +143,7 @@ func (c Client) Download(ctx context.Context, r Release, progress func(int)) (Do
 	if e != nil {
 		return Download{}, e
 	}
-	sig, e := c.read(ctx, c.asset(r.Tag, "update.json.sig"), 64)
+	sig, e := c.read(ctx, c.asset(r.Tag, SignatureFile), mldsa.MLDSA87SignatureSize)
 	if e != nil {
 		return Download{}, e
 	}

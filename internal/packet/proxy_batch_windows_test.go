@@ -146,7 +146,7 @@ func checkProxyBatch(t *testing.T, kind, network string) {
 	if r := c.policy(Flow{PID: 123, App: "Other.exe", Network: network, Destination: remote}); r.Profile != "" || r.Block {
 		t.Fatal("unrelated process matched")
 	}
-	c.identify = func(f Flow) Flow { f.PID, f.App = 123, `C:\Lab\Load.exe`; return f }
+	c.identify = func(f Flow, _ *udpBatch) Flow { f.PID, f.App = 123, `C:\Lab\Load.exe`; return f }
 	client, link := newIPv4TestClient(t, netip.MustParseAddr("192.0.2.10"))
 	defer func() { client.Close(); link.Close(); client.Wait() }()
 	c.wire = &memoryWire{link: link}
