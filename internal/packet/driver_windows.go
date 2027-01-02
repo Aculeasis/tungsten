@@ -147,21 +147,20 @@ func (d *divertDriver) openHandle(filter string, layer, flags uintptr) (windows.
 	return windows.Handle(h), nil
 }
 
-func (d *divertDriver) receive(handle windows.Handle, data []byte, addr *divertAddress) (int, error) {
+// Socket events carry only metadata. As with receiveBatch, the synchronous
+// call finishes writing the length and address before returning.
+func (d *divertDriver) receiveSocket(addr *divertAddress) error {
 	var n uint32
-	var ptr uintptr
-	if len(data) != 0 {
-		ptr = uintptr(unsafe.Pointer(&data[0]))
-	}
-	ok, _, err := d.recv.Call(uintptr(handle), ptr, uintptr(len(data)), uintptr(unsafe.Pointer(&n)), uintptr(unsafe.Pointer(addr)))
-	runtime.KeepAlive(data)
+	ok, _, err := syscall.SyscallN(d.recv.Addr(), uintptr(d.sockets), 0, 0,
+		uintptr(unsafe.Pointer(&n)), uintptr(unsafe.Pointer(addr)))
+	runtime.KeepAlive(addr)
 	if ok == 0 {
-		return 0, err
+		return err
 	}
-	if int(n) > len(data) {
-		return 0, errPacket
+	if n != 0 {
+		return errPacket
 	}
-	return int(n), nil
+	return nil
 }
 
 func (d *divertDriver) inject(data []byte, addr *divertAddress) error {

@@ -198,11 +198,19 @@ func (b *ownerBuffer) snapshot(f Flow) []byte {
 // All packets in one WinDivert receive are already queued before we read
 // either table. Never carry the snapshot into a subsequent receive.
 type udpBatch struct {
-	epoch  uint64
-	tables [2][]byte
+	epoch      uint64
+	tables     [2][]byte
+	lastSource netip.AddrPort
+	lastPID    uint32
 }
 
 func (b *udpBatch) owner(f Flow, read func(int, Flow) []byte) uint32 {
+	// A UDP table has no remote endpoint. A burst from one local socket
+	// needs only one scan of this snapshot, even with multiple destinations.
+	// Still check process identity for each packet, independently of the PID.
+	if b.lastPID != 0 && b.lastSource == f.Source {
+		return b.lastPID
+	}
 	family := 0
 	if !f.Source.Addr().Is4() {
 		family = 1
@@ -210,7 +218,9 @@ func (b *udpBatch) owner(f Flow, read func(int, Flow) []byte) uint32 {
 	if b.tables[family] == nil {
 		b.tables[family] = read(family, f)
 	}
-	return tableOwner(b.tables[family], f)
+	b.lastSource = f.Source
+	b.lastPID = tableOwner(b.tables[family], f)
+	return b.lastPID
 }
 
 func (o *owners) processName(pid uint32) string {

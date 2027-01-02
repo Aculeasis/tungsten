@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"net/netip"
 	"testing"
 )
 
@@ -22,6 +23,35 @@ func udpRows(family int, pid uint32) []byte {
 		binary.LittleEndian.PutUint32(row[size-4:], owner)
 	}
 	return data
+}
+
+func TestUDPBatchSourceIdentity(t *testing.T) {
+	// Two specific binds on the same port may have different owners.
+	rows := udpRows(0, 123)
+	copy(rows[4:], []byte{192, 0, 2, 1})
+	copy(rows[16:], []byte{192, 0, 2, 2})
+	binary.BigEndian.PutUint16(rows[20:], 12345)
+	var batch udpBatch
+	reads := 0
+	read := func(int, Flow) []byte {
+		reads++
+		if reads == 1 {
+			return nil
+		}
+		return rows
+	}
+	f := Flow{Network: "udp", Source: netip.MustParseAddrPort("192.0.2.1:12345")}
+	if batch.owner(f, read) != 0 || batch.owner(f, read) != 123 {
+		t.Fatal("failed snapshot prevented retry")
+	}
+	f.Destination = netip.MustParseAddrPort("198.51.100.1:443")
+	if batch.owner(f, read) != 123 {
+		t.Fatal("destination changed the UDP owner")
+	}
+	f.Source = netip.MustParseAddrPort("192.0.2.2:12345")
+	if batch.owner(f, read) != 456 || reads != 2 {
+		t.Fatal("reused a different local address or reread a valid snapshot")
+	}
 }
 
 func TestUDPBatchSnapshotLifetime(t *testing.T) {

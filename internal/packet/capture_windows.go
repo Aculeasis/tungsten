@@ -82,7 +82,8 @@ type Capture struct {
 	cancel          context.CancelFunc
 	driver          *divertDriver
 	wire            packetWire
-	replies         *replyBatch // owned by readOutput
+	replies         *replyBatch   // owned by readOutput
+	singleReply     divertAddress // same reader, for control packets and fragments
 	identify        func(Flow, *udpBatch) Flow
 	batch           udpBatch          // readNetwork only
 	udpEpoch        uint64            // protected by mu, invalidates both UDP snapshots
@@ -319,8 +320,7 @@ func (c *Capture) readSockets(owners *owners) {
 	defer c.workers.Done()
 	var addr divertAddress
 	for {
-		_, err := c.driver.receive(c.driver.sockets, nil, &addr)
-		if err != nil {
+		if err := c.driver.receiveSocket(&addr); err != nil {
 			c.fail("receive socket events", err)
 			return
 		}
@@ -764,17 +764,18 @@ func (c *Capture) deliverReply(b []byte, checksummed byte, mark *uint32) {
 		}
 		return
 	}
-	c.injectReply(b, addr.inbound(), p.fragment)
+	c.singleReply = addr.inbound()
+	c.injectReply(b, &c.singleReply, p.fragment)
 }
 
-func (c *Capture) injectReply(b []byte, addr divertAddress, fragment bool) {
-	if !fragment && !c.wire.fixChecksums(b, &addr) {
+func (c *Capture) injectReply(b []byte, addr *divertAddress, fragment bool) {
+	if !fragment && !c.wire.fixChecksums(b, addr) {
 		return
 	}
 	if c.ctx.Err() != nil {
 		return
 	}
-	if err := c.wire.inject(b, &addr); err != nil {
+	if err := c.wire.inject(b, addr); err != nil {
 		c.fail("inject returned packet", err)
 	}
 }
